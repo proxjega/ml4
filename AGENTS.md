@@ -63,8 +63,8 @@ to their own folder, passed as an `out_dir` / `out_path` default argument:
 
 | Section | Folder | Typical contents |
 |---|---|---|
-| 1 | `exports/duomenys/` | data description, class frequencies, missing-value / duplicate / outlier summaries |
-| 2 | `exports/metodika/` | train/test and CV fold indices (CSV), split class proportions, chosen metric |
+| 1 | `exports/duomenys/` | `A28_cleaned.csv` (cleaned data with `ID`, NaNs not imputed), `duomenu_aprasas.csv` (features, classes, frequencies, balance, outliers, duplicates). Missing-value / input-error counts are only printed, not exported |
+| 2 | `exports/metodika/` | `imciu_indeksai.csv` (ID → train/test set and CV fold), `imciu_proporcijos.csv` (class proportions of every set and fold) |
 | 3 | `exports/individualus_tyrimas/<algoritmas>/` | one subfolder per classifier: `knn/`, `naive_bayes/`, `forest_ri/`. Each holds CV grid results (mean ± SD), default vs. tuned table, test metrics, ROC/PR, confusion matrix |
 | 4 | `exports/palyginimas/` | summary table of all classifiers, per-class metrics, confusion matrices, ROC/PR comparison, misclassified examples |
 
@@ -133,6 +133,25 @@ Therefore:
 - Create a fresh, unfitted estimator for every parameter combination and CV iteration
   (`GridSearchCV` / `clone` do this).
 - Do not include `class` in the features.
+
+### Implementation in `lab4_tyrimas.py` (already done, reuse it)
+
+- **Section 1:** `load_and_clean()` handles only rule-based fixes before the split: it strips
+  the `V01` prefix, turns the non-numeric `V12` tokens into NaN, turns input errors (values with more
+  than 5 significant digits in `V05`, `V07`, `V21`, `V31`, `V37`) into NaN and drops the 45 duplicates. It
+  does **not** impute or scale. NaNs stay in `X`, and the DataFrame index is the object `ID` (row in `A28.csv`).
+- **Section 2:** `split_data(X, y)` returns `X_train, X_test, y_train, y_test, cv`. Pass this `cv`
+  object to every `GridSearchCV` / `cross_validate`. Do not create another split.
+- **Section 2:** `build_pipeline(clf, scale=True)` builds
+  `SimpleImputer(median) → RobustScaler → clf` (`scale=False` drops the scaler).
+  `make_pipelines()` returns the default pipelines `{'knn', 'naive_bayes', 'forest_ri'}`, and its
+  keys match the section 3 export subfolders. **Always get the model from these functions**. Never
+  impute or scale `X_train` / `X_test` by hand. Pass the pipeline with the **raw** (NaN-containing) data.
+- Classifier parameters in a `GridSearchCV` grid need the `clf__` prefix, e.g.
+  `{'clf__n_neighbors': [...], 'clf__weights': [...]}`.
+- For the final model, use `GridSearchCV(..., refit=True)` (or refit a clone on all of `X_train`).
+  That refits the imputer and scaler on the whole training set. Then call `predict` /
+  `predict_proba` on the raw `X_test` once.
 
 ## Required metrics and plots
 

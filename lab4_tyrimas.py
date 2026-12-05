@@ -2,7 +2,13 @@ import os
 
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
 from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.naive_bayes import GaussianNB
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import RobustScaler
 
 RANDOM_STATE = 42
 
@@ -165,6 +171,43 @@ def split_data(X, y, test_size=0.2, n_splits=5, out_dir='exports/metodika'):
     return X_train, X_test, y_train, y_test, cv
 
 
+def build_pipeline(clf, scale=True):
+    """
+    Pirminio apdorojimo ir klasifikatoriaus grandinė:
+      1. SimpleImputer(strategy='median') – trūkstamos reikšmės pildomos požymio mediana,
+         klasių žymės nenaudojamos;
+      2. RobustScaler – (x - mediana) / IQR, atsparus išskirtims; praleidžiamas, kai
+         scale=False (medžių metodams normavimas nebūtinas);
+      3. klasifikatorius clf.
+    Grandinė perduodama GridSearchCV / cross_validate kaip vienas modelis, todėl medianos ir
+    IQR mokomi tik kiekvienos CV iteracijos mokymo dalyje (o galutiniam modeliui – visoje
+    mokymo aibėje), o validavimo / testavimo duomenims taikoma ta pati išmokta transformacija.
+    GridSearchCV kiekvienam deriniui ir iteracijai grandinę klonuoja (naujas neišmokytas objektas).
+    Klasifikatoriaus parametrai GridSearchCV tinklelyje nurodomi su priešdėliu 'clf__',
+    pvz. {'clf__n_neighbors': [1, 3, 5]}.
+    """
+    steps = [('impute', SimpleImputer(strategy='median'))]
+    if scale:
+        steps.append(('scale', RobustScaler()))
+    steps.append(('clf', clf))
+    return Pipeline(steps)
+
+
+def make_pipelines():
+    """
+    Grupės klasifikatorių grandinės su numatytaisiais parametrais
+    (raktas – eksporto aplanko pavadinimas 3 skyriuje):
+      - knn: RobustScaler būtinas, nes atstumai priklauso nuo mastelio,
+      - naive_bayes: RobustScaler paliekamas, kad grandinės būtų vienodos,
+      - forest_ri: be normavimo (skaidymai pagal vieną požymį nuo mastelio nepriklauso).
+    """
+    return {
+        'knn': build_pipeline(KNeighborsClassifier()),
+        'naive_bayes': build_pipeline(GaussianNB()),
+        'forest_ri': build_pipeline(RandomForestClassifier(random_state=RANDOM_STATE), scale=False),
+    }
+
+
 if __name__ == '__main__':
     pd.set_option('display.width', 200)
 
@@ -174,3 +217,4 @@ if __name__ == '__main__':
 
     # 2 skyrius
     X_train, X_test, y_train, y_test, cv = split_data(X, y)
+    pipelines = make_pipelines()
