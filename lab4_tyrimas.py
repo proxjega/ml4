@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
-from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.model_selection import GridSearchCV, StratifiedKFold, train_test_split
 from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
@@ -208,6 +208,78 @@ def make_pipelines():
     }
 
 
+# ==============================================================================
+# 3. INDIVIDUALUS KLASIFIKATORIAUS TYRIMAS
+# ==============================================================================
+# Parametrų paieškos tinkleliai (raktai su 'clf__' priešdėliu – grandinės žingsnis 'clf').
+# Numatytieji kNN parametrai (k=5, uniform, minkowski p=2 = euclidean) patenka į tinklelį.
+KNN_PARAM_GRID = {
+    'clf__n_neighbors': list(range(1, 52, 2)),      # 1, 3, ..., 51 (≈ √n CV mokymo daliai)
+    'clf__weights': ['uniform', 'distance'],
+    'clf__metric': ['euclidean', 'manhattan'],
+}
+
+
+def select_best_index(cv_results):
+    """
+    GridSearchCV refit taisyklė (pagrindinis matas – macro-F1):
+      1. randamas derinys su didžiausiu CV vidurkiu;
+      2. kandidatai – deriniai, kurių vidurkis nuo jo skiriasi mažiau nei jo SD;
+      3. iš kandidatų renkamas mažiausio SD derinys (lygybės atveju – didesnio vidurkio).
+    Grąžina pasirinkto derinio indeksą cv_results_ lentelėje.
+    """
+    mean = np.asarray(cv_results['mean_test_score'])
+    std = np.asarray(cv_results['std_test_score'])
+    top = int(np.argmax(mean))
+    cand = np.flatnonzero(mean > mean[top] - std[top])
+    return int(cand[np.lexsort((-mean[cand], std[cand]))[0]])
+
+
+def tune_classifier(pipeline, param_grid, X_train, y_train, cv, out_dir):
+    """
+    Parametrų parinkimas 5 dalių stratifikuota CV (tas pats cv objektas visiems deriniams)
+    pagal pagrindinį matą macro-F1. GridSearchCV kiekvienam deriniui ir iteracijai klonuoja
+    visą grandinę, todėl užpildymas, normavimas ir klasifikatorius mokomi tik iteracijos
+    mokymo dalyje. Geriausias derinys parenkamas select_best_index taisykle ir iš naujo
+    išmokomas visoje mokymo aibėje.
+    Išsaugo:
+      - cv_deriniai.csv: visi deriniai su CV macro-F1 vidurkiu ir SD, vieta pagal vidurkį
+        ir pasirinkto derinio žyme,
+      - geriausias_derinys.csv: pasirinkto derinio parametrai ir CV macro-F1 vidurkis ir SD.
+    Grąžina išmokytą GridSearchCV objektą.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    search = GridSearchCV(pipeline, param_grid, scoring='f1_macro', cv=cv,
+                          refit=select_best_index, n_jobs=-1)
+    search.fit(X_train, y_train)
+    res = search.cv_results_
+
+    tab = pd.DataFrame(res['params']).rename(columns=lambda c: c.removeprefix('clf__'))
+    tab['macro_F1 vid.'] = res['mean_test_score']
+    tab['macro_F1 SD'] = res['std_test_score']
+    tab['macro_F1 vid. ± SD'] = [f"{a:.4f} ± {b:.4f}"
+                                 for a, b in zip(res['mean_test_score'], res['std_test_score'])]
+    tab['vieta'] = res['rank_test_score']
+    tab['pasirinktas'] = False
+    tab.loc[search.best_index_, 'pasirinktas'] = True
+    best = tab.loc[[search.best_index_]].drop(columns=['vieta', 'pasirinktas']).round(4)
+    tab = tab.round(4).sort_values(['vieta', 'macro_F1 SD'])
+
+    tab.to_csv(f"{out_dir}/cv_deriniai.csv", index=False)
+    best.to_csv(f"{out_dir}/geriausias_derinys.csv", index=False)
+    print(tab.head(10).to_string(index=False))
+    print("Pasirinktas derinys:")
+    print(best.to_string(index=False))
+
+    # įspėjimas, jei pasirinkta skaitinė reikšmė yra tinklelio krašte
+    for k, v in param_grid.items():
+        val = search.best_params_[k]
+        if all(isinstance(x, (int, float)) for x in v) and len(v) > 2 and val in (v[0], v[-1]) \
+                and val != 1:
+            print(f"DĖMESIO: {k} = {val} yra paieškos ribos krašte – praplėskite tinklelį.")
+    return search
+
+
 if __name__ == '__main__':
     pd.set_option('display.width', 200)
 
@@ -218,3 +290,7 @@ if __name__ == '__main__':
     # 2 skyrius
     X_train, X_test, y_train, y_test, cv = split_data(X, y)
     pipelines = make_pipelines()
+
+    # 3 skyrius
+    knn_search = tune_classifier(pipelines['knn'], KNN_PARAM_GRID, X_train, y_train, cv,
+                                 out_dir='exports/individualus_tyrimas/knn')

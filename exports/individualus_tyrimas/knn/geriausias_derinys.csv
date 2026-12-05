@@ -1,0 +1,2 @@
+metric,n_neighbors,weights,macro_F1 vid.,macro_F1 SD,macro_F1 vid. ± SD
+manhattan,11,distance,0.991,0.0014,0.9910 ± 0.0014
