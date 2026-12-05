@@ -2,18 +2,24 @@
 
 ## Project overview
 
-This repository contains a single Python script, [lab3_tyrimas.py](lab3_tyrimas.py), written for a
-**machine learning course assignment (lab 3: clustering research)**. It clusters the `A28.csv` dataset
-(K-Medoids, AGNES, DBSCAN), chooses the number of clusters, evaluates the results and exports plots
-and tables. Comments, printed output and file names are in Lithuanian — keep it that way.
+This repository is for a **machine learning course assignment, lab 4: classification**
+([4_uzduotis_Klasifikavimas_2026.pdf](4_uzduotis_Klasifikavimas_2026.pdf)). The main script is
+[lab4_tyrimas.py](lab4_tyrimas.py). It classifies the `A28.csv` dataset (4500 objects, 48 features
+`V01`–`V48`, target `class` with 3 balanced classes `Class_1`, `Class_2` and `Class_3`), tunes
+classifier hyperparameters with cross-validation, evaluates on a held-out test set and exports
+plots and tables. Comments, printed output and file names are in Lithuanian. Keep them that way.
+
+[lab3_tyrimas.py](lab3_tyrimas.py) is the previous lab (clustering). Use it only as a reference for
+the data-loading code. Do not import from it, and do not copy its preprocessing as-is (see
+"Leakage rules" below).
 
 Run it with:
 
 ```bash
-python lab3_tyrimas.py
+python lab4_tyrimas.py
 ```
 
-## Code structure — sections
+## Code structure: sections
 
 The script is divided into numbered sections marked by banner comments:
 
@@ -23,20 +29,27 @@ The script is divided into numbered sections marked by banner comments:
 # ==============================================================================
 ```
 
-Current sections:
+Sections:
 
-1. `DUOMENŲ PARUOŠIMAS` — data cleaning (duplicates, missing values, outliers, Spearman correlation filter)
-2. `OPTIMALAUS KLASTERIŲ SKAIČIAUS NUSTATYMAS` — choosing k (empirical, Elbow, silhouette, k-distance, dendrograms)
-3. `PARAMETRŲ ANALIZĖ IR KLASTERIZAVIMAS PRADINĖJE ERDVĖJE` — clustering in the original feature space
-4. `KLASTERIŲ STABILUMO EKSPERIMENTAS` — cluster stability experiment
-5. `PARAMETRŲ ANALIZĖ IR KLASTERIZAVIMAS sumažintos dimensijos erdvėje` — clustering in reduced-dimension space
-6. `SKIRTINGŲ klasterizavimo algoritmų rezultatų palyginimas` — comparison of clustering algorithms
+1. `DUOMENŲ PARUOŠIMAS`: loading and describing the data. Parse `V01` (`value=` prefix), convert
+   to numbers, fix units and clear input errors, remove duplicates **before** splitting, report
+   objects, features, class frequencies and data-quality problems (missing values, duplicates,
+   outliers).
+2. `METODIKA`: the shared comparison protocol. Stratified 80/20 train/test split, the 5-fold
+   `StratifiedKFold` on the training set, the preprocessing pipeline (imputation + scaling), the
+   choice of the primary metric and the shared evaluation helpers (metrics, confusion matrix,
+   ROC/PR curves).
+3. `INDIVIDUALUS KLASIFIKATORIAUS TYRIMAS`: the individual classifier study. Default parameters
+   vs. parameters chosen by CV (search bounds + criterion), CV mean ± SD for every combination,
+   then a final refit on the whole training set and evaluation on the test set.
+4. `KLASIFIKATORIŲ PALYGINIMAS`: comparison of the group's classifiers and error analysis.
+   Summary table, per-class metrics, confusion matrices, ROC/PR curves and misclassified objects.
 
 Rules:
 
 - **Put every new function into the section it logically belongs to.** Do not append code at the end
   of the file or create catch-all helper areas. A helper used by several sections goes into the
-  earliest section that uses it.
+  earliest section that uses it. For example, metric and plotting helpers go into section 2.
 - Keep the banner comment format and numbering. Add a new section only if the work does not fit
   any existing one.
 - The `if __name__ == '__main__':` block is also divided by section comments (`# 1 skyrius`,
@@ -46,79 +59,105 @@ Rules:
 ## Exports
 
 All outputs go under `exports/`, with **one folder per section**. Each section's functions write only
-to their own folder (passed as an `out_dir` / `out_path` default argument):
+to their own folder, passed as an `out_dir` / `out_path` default argument:
 
-| Section | Folder |
-|---|---|
-| 1 | `exports/duomenys/` |
-| 2 | `exports/k_parinkimas/` |
-| 3 | `exports/klasterizavimas_pradineje_erdveje/` |
-| 4 | new folder for the stability experiment (e.g. `exports/stabilumas/`) |
-| 5 | new folder for reduced-dimension clustering (e.g. `exports/klasterizavimas_sumazintoje_erdveje/`) |
-| 6 | new folder for the algorithm comparison (e.g. `exports/palyginimas/`) |
+| Section | Folder | Typical contents |
+|---|---|---|
+| 1 | `exports/duomenys/` | data description, class frequencies, missing-value / duplicate / outlier summaries |
+| 2 | `exports/metodika/` | train/test and CV fold indices (CSV), split class proportions, chosen metric |
+| 3 | `exports/individualus_tyrimas/<algoritmas>/` | one subfolder per classifier: `knn/`, `naive_bayes/`, `forest_ri/`. Each holds CV grid results (mean ± SD), default vs. tuned table, test metrics, ROC/PR, confusion matrix |
+| 4 | `exports/palyginimas/` | summary table of all classifiers, per-class metrics, confusion matrices, ROC/PR comparison, misclassified examples |
 
-When starting a new section, create its folder (`os.makedirs(out_dir, exist_ok=True)`) and use it
+In section 3, each classifier's functions write only to that classifier's subfolder
+(e.g. `out_dir='exports/individualus_tyrimas/knn'`). Results that combine several classifiers go to
+section 4 (`exports/palyginimas/`).
+
+When starting a section, create its folder (`os.makedirs(out_dir, exist_ok=True)`) and use it
 instead of reusing another section's folder.
 
-## Fixed choices
+## Fixed choices (shared group protocol)
 
-- **Number of clusters: k = 2.** Section 2 settled on this value; use it in all later sections unless the
-  task explicitly asks to vary k.
-- **Visualisation uses exactly two dimensionality-reduction methods:**
-  - **PCA** (2 components): `pca_embedding` + `plot_panels`
-  - **t-SNE with perplexity = 30**: `tsne_embedding` + `plot_panels`
+All group members must get identical splits, so these values are fixed:
 
-  **Every t-SNE run goes through `cached_tsne`** (never call `TSNE` directly): it uses
-  `init='pca'` (for a precomputed distance matrix, the equivalent classical-MDS init from
-  `pca_init_from_distances`, because sklearn forbids `init='pca'` with `metric='precomputed'`) and
-  caches the result as `tsne_cache/tsne_<hash>.npz` inside the section's export folder. The hash
-  covers the input data and all t-SNE parameters, so a different subsample or parameter is
-  recomputed automatically; delete the `tsne_cache/` folder to force a full recomputation.
+- **Features:** keep **all original features and all classes**. No correlation or variance-based
+  feature removal (unlike lab 3).
+- **Split:** `train_test_split(..., test_size=0.2, stratify=y, random_state=42)`. The test set keeps
+  the original class proportions and is used **only once**, for the final model.
+- **CV:** `StratifiedKFold(n_splits=5, shuffle=True, random_state=42)` on the training set. Use
+  the same fold object for every classifier and every parameter combination.
+- **Indices:** save the train/test indices and the fold indices to `exports/metodika/` so the split
+  can be reproduced.
+- **Primary metric: macro-F1.** All classes are equally important and balanced. Use it for
+  `GridSearchCV(scoring='f1_macro')` and model selection. Pick the best combination by the CV mean,
+  taking the SD into account.
+- **Seeds:** use `random_state=42` everywhere randomness appears.
 
-  Which of them to use depends on the space the clustering was done in:
-  - **Original space** (sections 3, 4 and the original-space side of 6): show every result
-    with **both** PCA and t-SNE.
-  - **Reduced space** (section 5 and the reduced-space side of 6): show the result **only with the
-    method that was used to reduce the dimension**, in that method's own projection:
-    - reduced with PCA → plot the first two components of that same PCA (no t-SNE figure);
-    - reduced with t-SNE to d = 2 → plot the t-SNE map itself (no PCA figure);
-    - reduced with t-SNE to d > 2 → colour the clusters on the 2D t-SNE map (perplexity = 30)
-      computed from the same prepared (Robust Scaled) data, i.e. the same map as the d = 2 variant.
-      t-SNE axes have no order, so never plot "the first two axes" of a higher-dimensional t-SNE.
+## Classifiers
 
-    Do not apply a second reduction method to already reduced data (e.g. PCA of a t-SNE map,
-    or t-SNE of a 12D t-SNE space).
+The group studies exactly three classifiers, one per member. Each one goes through the same
+section 3 procedure: defaults vs. CV-tuned parameters, then the final test.
 
-## Comparing parameters in one figure
+| Classifier | sklearn class | Export subfolder | Scaling | Starting search grid |
+|---|---|---|---|---|
+| kNN | `KNeighborsClassifier` | `knn/` | `RobustScaler` (required: distances depend on scale) | `n_neighbors`: 1–51 (odd), `weights`: `uniform` / `distance`, `metric`: `euclidean` / `manhattan` |
+| Naive Bayes | `GaussianNB` | `naive_bayes/` | `RobustScaler` (does not change the result, but keeps the pipelines identical) | `var_smoothing`: `np.logspace(-12, -2, 11)` |
+| Forest-RI | `RandomForestClassifier` | `forest_ri/` | none (single-feature splits do not depend on scale) | `n_estimators`: 100 / 300 / 500, `max_features`: `sqrt` / `log2` / 0.3 / 0.5, `max_depth`: `None` / 10 / 20, `min_samples_leaf`: 1 / 3 / 5 |
 
-When researching different parameter values (distance metric, linkage method, eps, etc.), put all
-parameter variants side by side **in one figure per visualisation method** (use `plot_panels`),
-not in a separate file per variant.
+- **Forest-RI** is Breiman's random forest with random input selection: the best split at each
+  node comes from a random subset of the original features. This is what sklearn's
+  `RandomForestClassifier` does. Do not implement Forest-RC (random linear combinations of features).
+- All three pipelines contain the same `SimpleImputer(strategy='median')`.
+- Use `random_state=42` for `RandomForestClassifier`.
+- The grids are starting points. If the best value lands on the edge of a grid, widen the grid and
+  record the final search bounds in the CSV / report.
 
-Example: `kmedoids_original_space` compares the Euclidean and Manhattan (`cityblock`) metrics with
-exactly 2 pictures:
+## Leakage rules: preprocessing only inside the pipeline
 
-- `kmedoids_k2_pca.png`: Euclidean | Manhattan, both shown with PCA
-- `kmedoids_k2_tsne.png`: Euclidean | Manhattan, both shown with t-SNE
+Imputation and scaling parameters must be learned **only from training data**: from the training
+part of each CV fold during tuning, and from the whole training set for the final model.
+Therefore:
 
-The metrics for all variants go into one CSV table (e.g. `kmedoids_k2_matai.csv`). Follow this
-pattern for new parameter studies.
+- **Always wrap preprocessing and the classifier in one `sklearn.pipeline.Pipeline`**, e.g.
+  `Pipeline([('impute', SimpleImputer(strategy='median')), ('scale', RobustScaler()), ('clf', ...)])`,
+  and pass the pipeline to `GridSearchCV` / `cross_validate`. Never fit an imputer or scaler on the
+  full dataset before splitting.
+- **Never use the class label to impute.** Lab 3 filled missing values with the per-class median,
+  which is not allowed here.
+- **Scaling:** use `RobustScaler` (median / IQR) for scale-sensitive methods (kNN, SVM, logistic
+  regression, etc.). For tree-based methods scaling is optional; if it is used, keep the same
+  `RobustScaler`.
+- **Outliers:** explain how they are handled. Never remove real rare objects from the test set to
+  improve the score. Any clipping must be a pipeline step fitted on training data.
+- **Balancing:** the classes are balanced, so first evaluate without balancing. If balancing is
+  studied, it must happen only in the CV training part (`imblearn.pipeline.Pipeline`).
+- Create a fresh, unfitted estimator for every parameter combination and CV iteration
+  (`GridSearchCV` / `clone` do this).
+- Do not include `class` in the features.
 
-## Robust Scaling — always apply it
+## Required metrics and plots
 
-`prepare_dataset()` saves and returns the cleaned data **without scaling** (`exports/duomenys/A28_cleaned.csv`
-is unscaled). This is intentional — the stability experiment (section 4) takes 80% subsamples, and
-scaling must be computed on the data actually used.
+For every final model on the test set:
 
-Therefore **every function that does anything with the data (clustering, distances, PCA, t-SNE,
-metrics, k selection, etc.) must apply Robust Scaling first**, using the existing helper:
+- overall accuracy, macro-F1, balanced accuracy;
+- per-class precision, recall, F1 and support (`classification_report` → CSV);
+- confusion matrix (figure + CSV);
+- ROC and PR curves from `predict_proba` (or `decision_function`), **one-vs-rest for each class**,
+  with ROC-AUC and PR-AUC. **PR-AUC uses the trapezoidal rule** (`sklearn.metrics.auc(recall, precision)`),
+  not `average_precision_score`.
 
-```python
-X = robust_scale(df, list(df.columns)).values
-```
+For CV results: mean ± SD of the primary metric for every parameter combination (CSV).
 
-- Apply it to the exact subset being analysed (e.g. each 80% subsample in section 4), not once globally.
-- Never pass the raw `df_out` from `prepare_dataset()` straight into an algorithm or metric.
-- Do not include the `class` column (`y`) in the scaled features — it is only used for evaluation
-  against the clusters.
-- Use `robust_scale` (median / IQR) rather than other scalers, so all sections stay comparable.
+Section 4 additionally requires:
+
+- a summary table with one row per classifier: chosen parameters, CV macro-F1 mean ± SD, test
+  macro-F1 and balanced accuracy;
+- per-class metrics for each classifier, shown separately;
+- at least 5 misclassified test objects (if that many exist) with their original index, feature
+  values, true and predicted class, for the error analysis.
+
+## Comparing variants in one figure
+
+When comparing parameter values or classifiers, put all variants side by side **in one figure**
+(subplots or overlaid curves), not in a separate file per variant. For example, there should be one
+ROC figure with a panel per class showing all classifiers, and one figure with all confusion
+matrices. The metrics for all variants go into one CSV table.
