@@ -2,6 +2,9 @@ import os
 
 import numpy as np
 import pandas as pd
+from sklearn.model_selection import StratifiedKFold, train_test_split
+
+RANDOM_STATE = 42
 
 
 # ==============================================================================
@@ -118,9 +121,56 @@ def describe_data(X, y, n_dup, outlier_k=3.0, out_path='exports/duomenys/duomenu
     return tab
 
 
+# ==============================================================================
+# 2. METODIKA
+# ==============================================================================
+def split_data(X, y, test_size=0.2, n_splits=5, out_dir='exports/metodika'):
+    """
+    Vienodas visai grupei imčių padalijimas:
+      1. Stratifikuotas 80/20 dalijimas į mokymo ir testavimo aibes. Testavimo aibė išlaiko
+         originalias klasių proporcijas ir naudojama tik vieną kartą – galutiniam modeliui.
+      2. Mokymo aibė dalijama į 5 stratifikuotas CV dalis (StratifiedKFold, shuffle=True).
+         Tas pats cv objektas naudojamas visiems klasifikatoriams ir parametrų deriniams:
+         su fiksuota sėkla jis kiekvieną kartą duoda tas pačias dalis.
+    Išsaugo:
+      - imciu_indeksai.csv: kiekvieno objekto ID (eilutė A28.csv), aibė ir CV dalis,
+        kurioje jis validuojamas (testavimo objektams tuščia) – padalijimui atkurti,
+      - imciu_proporcijos.csv: objektų skaičius ir klasių dalys visoje, mokymo, testavimo
+        aibėje ir kiekvienos CV iteracijos mokymo / validavimo dalyje.
+    Grąžina (X_train, X_test, y_train, y_test, cv).
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=test_size, stratify=y, random_state=RANDOM_STATE)
+    cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=RANDOM_STATE)
+
+    idx = pd.DataFrame({'aibė': 'testavimo', 'CV dalis': pd.NA}, index=X.index)
+    idx['CV dalis'] = idx['CV dalis'].astype('Int64')
+    idx.loc[X_train.index, 'aibė'] = 'mokymo'
+    parts = [('visa', y), ('mokymo', y_train), ('testavimo', y_test)]
+    for k, (tr, va) in enumerate(cv.split(X_train, y_train), start=1):
+        idx.loc[X_train.index[va], 'CV dalis'] = k
+        parts += [(f'CV {k} mokymo', y_train.iloc[tr]), (f'CV {k} validavimo', y_train.iloc[va])]
+    idx.rename_axis('ID').to_csv(f"{out_dir}/imciu_indeksai.csv")
+
+    rows = []
+    for name, labels in parts:
+        row = {'imtis': name, 'objektų': len(labels)}
+        row.update({f'{cls} %': round(100 * n / len(labels), 2)
+                    for cls, n in labels.value_counts().sort_index().items()})
+        rows.append(row)
+    prop = pd.DataFrame(rows)
+    prop.to_csv(f"{out_dir}/imciu_proporcijos.csv", index=False)
+    print(prop.to_string(index=False))
+    return X_train, X_test, y_train, y_test, cv
+
+
 if __name__ == '__main__':
     pd.set_option('display.width', 200)
 
     # 1 skyrius
     X, y, n_dup = load_and_clean()
     describe_data(X, y, n_dup)
+
+    # 2 skyrius
+    X_train, X_test, y_train, y_test, cv = split_data(X, y)
