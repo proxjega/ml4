@@ -1,0 +1,126 @@
+import os
+
+import numpy as np
+import pandas as pd
+
+
+# ==============================================================================
+# 1. DUOMENŲ PARUOŠIMAS
+# ==============================================================================
+# Prieš dalijimą taikomi tik taisyklėmis pagrįsti, kiekvieno objekto atskirai atliekami
+# veiksmai (jokia statistika iš visos aibės nemokoma):
+#   - V01 'value=' priešdėlio pašalinimas ir konvertavimas į skaičius,
+#   - neskaitinių žymių ('?', 'unknown', 'error', 'not_measured') keitimas trūkstama reikšme,
+#   - aiškių įvedimo klaidų keitimas trūkstama reikšme,
+#   - dublikatų šalinimas.
+# Trūkstamų reikšmių užpildymas ir normavimas bus daromi tik pipeline viduje (po dalijimo).
+
+MAX_SIG_DIGITS = 5   # visos teisingos failo reikšmės užrašytos ne daugiau kaip 5 reikšminiais skaitmenimis
+
+
+def significant_digits(s):
+    """Reikšminių skaitmenų skaičius tekstiniame skaičiaus užraše (pvz., '-0.0012345' -> 5)."""
+    if not isinstance(s, str):
+        return 0
+    mantissa = s.strip().lower().split('e')[0].lstrip('+-').replace('.', '').lstrip('0')
+    return len(mantissa)
+
+
+def load_and_clean(csv_path='A28.csv', out_path='exports/duomenys/A28_cleaned.csv'):
+    """
+    Nuskaito A28.csv ir sutvarko duomenų kokybės problemas prieš dalijimą:
+      1. V01 reikšmės be 'value=' priešdėlio, visi požymiai konvertuojami į skaičius;
+         neskaitinės žymės (pvz., V12 '?', 'unknown') tampa NaN.
+      2. Įvedimo klaidos: reikšmės, užrašytos daugiau nei 5 reikšminiais skaitmenimis.
+         Jos yra atsitiktinio ženklo ir prieštarauja beveik identiškiems trejeto požymiams
+         (pvz., V21 ≈ ±70, kai V19 ir V20 ≈ 1,5), todėl jų atkurti negalima – keičiamos NaN.
+      3. Pašalinami pilni dublikatai (po valymo, kad dublikatais būtų laikomi ir objektai,
+         kurie skyrėsi tik klaidinga reikšme).
+    Objekto ID – eilutės numeris originaliame faile (DataFrame indeksas).
+    Visi požymiai ir visos klasės paliekami; NaN neužpildomi (tai daroma pipeline viduje).
+    Išvalyta aibė su ID stulpeliu išsaugoma out_path.
+    Grąžina (X, y, pašalintų dublikatų skaičius).
+    """
+    raw = pd.read_csv(csv_path, dtype=str)
+    feature_cols = [c for c in raw.columns if c != 'class']
+    raw['V01'] = raw['V01'].str.replace('value=', '', regex=False)
+
+    X = raw[feature_cols].apply(pd.to_numeric, errors='coerce')
+    y = raw['class']
+
+    rows = []
+    for c in feature_cols:
+        s = raw[c]
+        missing = s.isna()
+        non_numeric = X[c].isna() & ~missing
+        input_error = X[c].notna() & (s.map(significant_digits) > MAX_SIG_DIGITS)
+        X.loc[input_error, c] = np.nan
+        if missing.any() or non_numeric.any() or input_error.any():
+            rows.append({'požymis': c,
+                         'trūksta faile': int(missing.sum()),
+                         'neskaitinės žymės': int(non_numeric.sum()),
+                         'žymių reikšmės': ', '.join(sorted(s[non_numeric].unique())),
+                         'įvedimo klaidos': int(input_error.sum())})
+
+    print(f"Objektų: {len(X)}, požymių: {len(feature_cols)}, klasių: {y.nunique()}")
+    print("Trūkstamos reikšmės, neskaitinės žymės ir įvedimo klaidos (keičiamos NaN):")
+    print(pd.DataFrame(rows).to_string(index=False))
+
+    dup = pd.concat([X, y], axis=1).duplicated(keep='first')
+    X, y = X[~dup], y[~dup]
+    n_dup = int(dup.sum())
+    print(f"Dublikatai: {n_dup} (pašalinti, paliktas pirmas egzempliorius)")
+    print(f"Po valymo: {len(X)} objektų, {int(X.isna().any(axis=1).sum())} objektų su NaN, "
+          f"{int(X.isna().sum().sum())} NaN reikšmių")
+
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    pd.concat([X, y], axis=1).rename_axis('ID').to_csv(out_path)
+    print(f"Išvalyta aibė išsaugota: {out_path}")
+    return X, y, n_dup
+
+
+def describe_data(X, y, n_dup, outlier_k=3.0, out_path='exports/duomenys/duomenu_aprasas.csv'):
+    """
+    Vienas duomenų aprašo CSV (rodiklis – reikšmė):
+      - požymių ir objektų skaičius,
+      - klasių skaičius, kiekvienos klasės dažnis ir dalis,
+      - balansas: disbalanso santykis imb = M / m ir mažumos klasės dalis m / M · 100 %
+        (M ir m – daugumos ir mažumos klasės objektų skaičius),
+      - išskirtys: reikšmės už [Q1 - k·IQR, Q3 + k·IQR] ribų (k = 3) ir objektai su bent viena,
+      - pašalintų dublikatų skaičius.
+    Išskirtys nešalinamos ir nekarpomos: didžiausios reikšmės (V25, V28, V37, V40, V41) kartu
+    pasireiškia tuose pačiuose objektuose, todėl laikomos tikrais retais objektais.
+    """
+    counts = y.value_counts().sort_index()
+    M, m = counts.max(), counts.min()
+
+    q1, q3 = X.quantile(0.25), X.quantile(0.75)
+    iqr = q3 - q1
+    cells = X.lt(q1 - outlier_k * iqr) | X.gt(q3 + outlier_k * iqr)
+
+    rows = [('požymių', X.shape[1]),
+            ('objektų (po valymo)', len(X)),
+            ('klasių', len(counts))]
+    for cls, n in counts.items():
+        rows.append((f'{cls} objektų', int(n)))
+        rows.append((f'{cls} dalis %', round(100 * n / len(y), 2)))
+    rows += [('disbalanso santykis imb = M/m', round(M / m, 3)),
+             ('mažumos klasės dalis m/M %', round(100 * m / M, 2)),
+             ('balansas', 'subalansuota' if M == m else 'nesubalansuota'),
+             (f'išskirtinių reikšmių (k={outlier_k}·IQR)', int(cells.sum().sum())),
+             ('objektų su bent viena išskirtimi', int(cells.any(axis=1).sum())),
+             ('pašalintų dublikatų', n_dup)]
+
+    tab = pd.DataFrame(rows, columns=['rodiklis', 'reikšmė'])
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    tab.to_csv(out_path, index=False)
+    print(tab.to_string(index=False))
+    return tab
+
+
+if __name__ == '__main__':
+    pd.set_option('display.width', 200)
+
+    # 1 skyrius
+    X, y, n_dup = load_and_clean()
+    describe_data(X, y, n_dup)

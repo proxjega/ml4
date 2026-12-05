@@ -1,0 +1,16 @@
+rodiklis,reikšmė
+požymių,48
+objektų (po valymo),4455
+klasių,3
+Class_1 objektų,1485
+Class_1 dalis %,33.33
+Class_2 objektų,1485
+Class_2 dalis %,33.33
+Class_3 objektų,1485
+Class_3 dalis %,33.33
+disbalanso santykis imb = M/m,1.0
+mažumos klasės dalis m/M %,100.0
+balansas,subalansuota
+išskirtinių reikšmių (k=3.0·IQR),1832
+objektų su bent viena išskirtimi,1148
+pašalintų dublikatų,45
