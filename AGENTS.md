@@ -88,8 +88,12 @@ All group members must get identical splits, so these values are fixed:
 - **Indices:** save the train/test indices and the fold indices to `exports/metodika/` so the split
   can be reproduced.
 - **Primary metric: macro-F1.** All classes are equally important and balanced. Use it for
-  `GridSearchCV(scoring='f1_macro')` and model selection. Pick the best combination by the CV mean,
-  taking the SD into account.
+  `GridSearchCV(scoring='f1_macro')` and model selection. Balanced accuracy is not the primary
+  metric (it ignores precision and nearly equals accuracy on balanced classes).
+- **Selection rule:** pick the combination with the highest CV mean macro-F1. If other combinations'
+  means differ from it by less than its SD, prefer the one with the smallest SD. The default
+  `refit=True` only takes the highest mean, so implement this rule with a `refit` callable (or
+  choose the parameters from `cv_results_` and refit a clone on all of `X_train`).
 - **Seeds:** use `random_state=42` everywhere randomness appears.
 
 ## Classifiers
@@ -126,8 +130,9 @@ Therefore:
 - **Scaling:** use `RobustScaler` (median / IQR) for scale-sensitive methods (kNN, SVM, logistic
   regression, etc.). For tree-based methods scaling is optional; if it is used, keep the same
   `RobustScaler`.
-- **Outliers:** explain how they are handled. Never remove real rare objects from the test set to
-  improve the score. Any clipping must be a pipeline step fitted on training data.
+- **Outliers:** treated as real rare objects and **kept** (no removal, no clipping). `RobustScaler`
+  and median imputation are chosen to be resistant to them. Never remove real rare objects from the
+  test set to improve the score.
 - **Balancing:** the classes are balanced, so first evaluate without balancing. If balancing is
   studied, it must happen only in the CV training part (`imblearn.pipeline.Pipeline`).
 - Create a fresh, unfitted estimator for every parameter combination and CV iteration
@@ -139,7 +144,9 @@ Therefore:
 - **Section 1:** `load_and_clean()` handles only rule-based fixes before the split: it strips
   the `V01` prefix, turns the non-numeric `V12` tokens into NaN, turns input errors (values with more
   than 5 significant digits in `V05`, `V07`, `V21`, `V31`, `V37`) into NaN and drops the 45 duplicates. It
-  does **not** impute or scale. NaNs stay in `X`, and the DataFrame index is the object `ID` (row in `A28.csv`).
+  does **not** impute or scale. NaNs stay in `X` (253 values, 0.12 %), and the DataFrame index is
+  the object `ID` (row in `A28.csv`). After cleaning: n = 4455 (1485 per class), train 3564 /
+  test 891, CV folds 4 × 713 + 1 × 712.
 - **Section 2:** `split_data(X, y)` returns `X_train, X_test, y_train, y_test, cv`. Pass this `cv`
   object to every `GridSearchCV` / `cross_validate`. Do not create another split.
 - **Section 2:** `build_pipeline(clf, scale=True)` builds
@@ -162,7 +169,11 @@ For every final model on the test set:
 - confusion matrix (figure + CSV);
 - ROC and PR curves from `predict_proba` (or `decision_function`), **one-vs-rest for each class**,
   with ROC-AUC and PR-AUC. **PR-AUC uses the trapezoidal rule** (`sklearn.metrics.auc(recall, precision)`),
-  not `average_precision_score`.
+  not `average_precision_score`. Random-classifier baselines: ROC-AUC = 0.5, PR-AUC ≈ 0.33
+  (the positive class is about a third of the objects).
+
+Do not report specificity or G-mean: they are meant for imbalanced problems, and this dataset has
+no minority class.
 
 For CV results: mean ± SD of the primary metric for every parameter combination (CSV).
 
