@@ -226,6 +226,11 @@ KNN_PARAM_GRID = {
     'clf__metric': ['euclidean', 'manhattan'],
 }
 
+# Pradinės var_smoothing ribos buvo 1e-12..1e-2; kadangi 1e-12 atsidūrė ant krašto, praplėsta iki 1e-15.
+NB_PARAM_GRID = {
+    'clf__var_smoothing': list(np.logspace(-15, -2, 14)),
+}
+
 
 def select_best_index(cv_results):
     """
@@ -269,8 +274,10 @@ def tune_classifier(pipeline, param_grid, X_train, y_train, cv, out_dir):
     tab['vieta'] = res['rank_test_score']
     tab['pasirinktas'] = False
     tab.loc[search.best_index_, 'pasirinktas'] = True
-    best = tab.loc[[search.best_index_]].drop(columns=['vieta', 'pasirinktas']).round(4)
-    tab = tab.round(4).sort_values(['vieta', 'macro_F1 SD'])
+    score_cols = ['macro_F1 vid.', 'macro_F1 SD']
+    tab[score_cols] = tab[score_cols].round(4)
+    best = tab.loc[[search.best_index_]].drop(columns=['vieta', 'pasirinktas'])
+    tab = tab.sort_values(['vieta', 'macro_F1 SD'])
 
     tab.to_csv(f"{out_dir}/cv_deriniai.csv", index=False)
     best.to_csv(f"{out_dir}/geriausias_derinys.csv", index=False)
@@ -437,3 +444,8 @@ if __name__ == '__main__':
                                  out_dir='exports/individualus_tyrimas/knn')
     knn_test = evaluate_final_model(knn_search, 'knn', X_test, y_test,
                                     out_dir='exports/individualus_tyrimas/knn')
+
+    nb_search = tune_classifier(pipelines['naive_bayes'], NB_PARAM_GRID, X_train, y_train, cv,
+                                out_dir='exports/individualus_tyrimas/naive_bayes')
+    nb_test = evaluate_final_model(nb_search, 'naive_bayes', X_test, y_test,
+                                   out_dir='exports/individualus_tyrimas/naive_bayes')

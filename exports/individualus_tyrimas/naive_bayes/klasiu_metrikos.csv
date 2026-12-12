@@ -1,0 +1,4 @@
+klasė,preciziškumas,jautrumas,F1,objektų,ROC-AUC,PR-AUC
+Class_1,1.0,1.0,1.0,297,1.0,1.0
+Class_2,0.9966,1.0,0.9983,297,1.0,1.0
+Class_3,1.0,0.9966,0.9983,297,1.0,1.0
