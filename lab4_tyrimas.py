@@ -1,4 +1,5 @@
 import os
+from functools import partial
 
 import matplotlib
 matplotlib.use('Agg')
@@ -6,7 +7,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.colors import LinearSegmentedColormap
+from sklearn.base import clone
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_selection import SelectKBest, mutual_info_classif
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import (accuracy_score, auc, balanced_accuracy_score, classification_report,
                              confusion_matrix, f1_score, precision_recall_curve, roc_auc_score,
@@ -428,6 +431,181 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
     return {'y_pred': y_pred, 'proba': proba, 'classes': classes}
 
 
+# ==============================================================================
+# 4. POŽYMIŲ ATRANKA
+# ==============================================================================
+# Filtro metodas SelectKBest(mutual_info_classif) – fiksuoja ir netiesinius ryšius,
+# nepriklauso nuo klasifikatoriaus, todėl tas pats atrankos žingsnis tinka visiems modeliams.
+K_GRID = [5, 10, 15, 20, 25, 30, 40, 48]
+
+
+def _mi_score_func(X, y):
+    """Abipusės informacijos (mutual information) įvertis su fiksuota sėkla."""
+    return mutual_info_classif(X, y, random_state=RANDOM_STATE)
+
+
+def rank_features(X_train, y_train, out_dir='exports/pozymiu_atranka'):
+    """
+    Apskaičiuoja kiekvieno požymio abipusės informacijos (MI) svarbą klasės atžvilgiu
+    tik visoje mokymo imtyje (po užpildymo mediana ir RobustScaler normavimo).
+    Išsaugo:
+      - pozymiu_svarba.csv: visi 48 požymiai, surikiuoti mažėjimo tvarka,
+      - pozymiu_svarba.png: horizontali stulpelinė diagrama.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    prep = Pipeline([('impute', SimpleImputer(strategy='median')), ('scale', RobustScaler())])
+    X_tr = prep.fit_transform(X_train)
+    scores = _mi_score_func(X_tr, y_train)
+
+    tab = pd.DataFrame({'požymis': X_train.columns, 'MI_svarba': scores})
+    tab = tab.sort_values('MI_svarba', ascending=False).reset_index(drop=True)
+    tab.insert(0, 'vieta', np.arange(1, len(tab) + 1))
+    tab['MI_svarba'] = tab['MI_svarba'].round(4)
+    tab.to_csv(f"{out_dir}/pozymiu_svarba.csv", index=False)
+
+    fig, ax = plt.subplots(figsize=(7.5, 10.5))
+    plot_df = tab.iloc[::-1]
+    ax.barh(plot_df['požymis'], plot_df['MI_svarba'], color='#257de0', alpha=0.88)
+    ax.set(
+        xlabel='Abipusė informacija (Mutual Information)',
+        ylabel='Požymis',
+        title='Požymių svarba klasei (mokymo imtis, n = 3564)',
+    )
+    _style_axes(ax)
+    fig.tight_layout()
+    fig.savefig(f"{out_dir}/pozymiu_svarba.png", dpi=150)
+    plt.close(fig)
+
+    print("\nTop 15 svarbiausių požymių pagal abipusę informaciją (mokymo imtis):")
+    print(tab.head(15).to_string(index=False))
+    return tab
+
+
+def build_selection_pipeline(best_estimator):
+    """
+    Sukuria naują neišmokytą grandinę iš 3 skyriaus geriausio modelio, įterpiant
+    SelectKBest(mutual_info_classif) žingsnį 'select' tiesiai prieš 'clf'.
+    Klasifikatoriaus hiperparametrai lieka fiksuoti ties 3 skyriuje parinktomis reikšmėmis.
+    """
+    steps = [(name, clone(step)) for name, step in best_estimator.steps[:-1]]
+    steps.append(('select', SelectKBest(score_func=partial(mutual_info_classif, random_state=RANDOM_STATE))))
+    clf_name, clf_step = best_estimator.steps[-1]
+    steps.append((clf_name, clone(clf_step)))
+    return Pipeline(steps)
+
+
+def tune_feature_selection(best_estimator, name, X_train, y_train, X_test, y_test, cv,
+                           k_grid=None, out_dir=None):
+    """
+    Parenka geriausią požymių skaičių k (select__k) per tą patį 5 dalių CV ir
+    įvertina galutinį modelį su atrinktais požymiais atskiroje testavimo imtyje.
+    Išsaugo rezultatus out_dir (pagal nutylėjimą exports/pozymiu_atranka/<name>/),
+    įskaitant atrinktų požymių sąrašą atrinkti_pozymiai.csv.
+    """
+    if k_grid is None:
+        k_grid = K_GRID
+    if out_dir is None:
+        out_dir = f"exports/pozymiu_atranka/{name}"
+    os.makedirs(out_dir, exist_ok=True)
+
+    sel_pipe = build_selection_pipeline(best_estimator)
+    param_grid = {'select__k': list(k_grid)}
+    search = tune_classifier(sel_pipe, param_grid, X_train, y_train, cv, out_dir=out_dir)
+
+    selector = search.best_estimator_.named_steps['select']
+    mask = selector.get_support()
+    selected_cols = list(X_train.columns[mask])
+    selected_scores = selector.scores_[mask]
+    sel_df = pd.DataFrame({'požymis': selected_cols, 'MI_svarba': np.round(selected_scores, 4)})
+    sel_df = sel_df.sort_values('MI_svarba', ascending=False).reset_index(drop=True)
+    sel_df.to_csv(f"{out_dir}/atrinkti_pozymiai.csv", index=False)
+    print(f"{CLF_NAMES[name]} atrinkti požymiai (k = {len(selected_cols)}): {', '.join(sel_df['požymis'])}")
+
+    test_res = evaluate_final_model(search, name, X_test, y_test, out_dir=out_dir)
+    return search, test_res, list(sel_df['požymis'])
+
+
+def export_feature_selection_summary(base_searches, base_tests, sel_searches, sel_tests,
+                                     y_test, out_dir='exports/pozymiu_atranka'):
+    """
+    Išsaugo 4 skyriaus bendrąsias lenteles ir grafiką:
+      - k_cv.csv ir k_cv.png: CV macro-F1 (vid. ± SD) priklausomybė nuo k,
+      - visi_vs_atrinkti.csv: 48 požymių (3 skyrius) ir atrinktų k požymių (4 skyrius)
+        CV bei testavimo rodiklių palyginimas.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    k_rows = []
+    comp_rows = []
+
+    fig, ax = plt.subplots(figsize=(7.5, 4.6))
+    for name, sel_search in sel_searches.items():
+        res = sel_search.cv_results_
+        ks = [int(p['select__k']) for p in res['params']]
+        means = np.asarray(res['mean_test_score'], dtype=float)
+        stds = np.asarray(res['std_test_score'], dtype=float)
+        order = np.argsort(ks)
+        ks = np.asarray(ks)[order]
+        means = means[order]
+        stds = stds[order]
+
+        for k_val, m_val, s_val in zip(ks, means, stds):
+            k_rows.append({
+                'klasifikatorius': CLF_NAMES[name],
+                'k': int(k_val),
+                'CV macro-F1 vid.': round(m_val, 4),
+                'CV macro-F1 SD': round(s_val, 4),
+                'CV macro-F1 vid. ± SD': f"{m_val:.4f} ± {s_val:.4f}",
+            })
+
+        color = CLF_COLORS[name]
+        best_k = int(sel_search.best_params_['select__k'])
+        best_sel_m = float(res['mean_test_score'][sel_search.best_index_])
+        best_sel_s = float(res['std_test_score'][sel_search.best_index_])
+        ax.plot(ks, means, 'o-', color=color, lw=2,
+                label=f"{CLF_NAMES[name]} (parinkta k={best_k}: {best_sel_m:.4f} ± {best_sel_s:.4f})")
+        ax.fill_between(ks, means - stds, means + stds, color=color, alpha=0.16)
+
+        # Palyginimo eilutės: visi 48 vs atrinkti k
+        base_s = base_searches[name]
+        base_m = float(base_s.cv_results_['mean_test_score'][base_s.best_index_])
+        base_sd = float(base_s.cv_results_['std_test_score'][base_s.best_index_])
+        base_pred = base_tests[name]['y_pred']
+        sel_pred = sel_tests[name]['y_pred']
+
+        for variant, k_used, cv_m, cv_sd, pred in [
+            ('Visi požymiai (3 sk.)', 48, base_m, base_sd, base_pred),
+            (f'Atrinkti požymiai (k={best_k})', best_k, best_sel_m, best_sel_s, sel_pred),
+        ]:
+            comp_rows.append({
+                'klasifikatorius': CLF_NAMES[name],
+                'variantas': variant,
+                'požymių sk. k': k_used,
+                'CV macro-F1 vid. ± SD': f"{cv_m:.4f} ± {cv_sd:.4f}",
+                'testo tikslumas': round(accuracy_score(y_test, pred), 4),
+                'testo macro-F1': round(f1_score(y_test, pred, average='macro'), 4),
+                'testo balansuotas tikslumas': round(balanced_accuracy_score(y_test, pred), 4),
+            })
+
+    ax.set(
+        xlabel='Atrinktų požymių skaičius k',
+        ylabel='CV Macro-F1 vidurkis (± SD)',
+        title='Požymių atranka (SelectKBest, MI): CV kokybės priklausomybė nuo k',
+    )
+    _style_axes(ax)
+    ax.legend(loc='lower right', fontsize=8.5, frameon=False)
+    fig.tight_layout()
+    fig.savefig(f"{out_dir}/k_cv.png", dpi=150)
+    plt.close(fig)
+
+    k_df = pd.DataFrame(k_rows)
+    comp_df = pd.DataFrame(comp_rows)
+    k_df.to_csv(f"{out_dir}/k_cv.csv", index=False)
+    comp_df.to_csv(f"{out_dir}/visi_vs_atrinkti.csv", index=False)
+    print("\nVisi požymiai (48) vs. atrinkti požymiai:")
+    print(comp_df.to_string(index=False))
+    return k_df, comp_df
+
+
 if __name__ == '__main__':
     pd.set_option('display.width', 200)
 
@@ -449,3 +627,13 @@ if __name__ == '__main__':
                                 out_dir='exports/individualus_tyrimas/naive_bayes')
     nb_test = evaluate_final_model(nb_search, 'naive_bayes', X_test, y_test,
                                    out_dir='exports/individualus_tyrimas/naive_bayes')
+
+    # 4 skyrius
+    rank_features(X_train, y_train)
+    nb_sel_search, nb_sel_test, nb_sel_cols = tune_feature_selection(
+        nb_search.best_estimator_, 'naive_bayes', X_train, y_train, X_test, y_test, cv)
+    export_feature_selection_summary(
+        {'naive_bayes': nb_search}, {'naive_bayes': nb_test},
+        {'naive_bayes': nb_sel_search}, {'naive_bayes': nb_sel_test},
+        y_test,
+    )
