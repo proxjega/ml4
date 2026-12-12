@@ -42,7 +42,11 @@ Sections:
 3. `INDIVIDUALUS KLASIFIKATORIAUS TYRIMAS`: the individual classifier study. Default parameters
    vs. parameters chosen by CV (search bounds + criterion), CV mean ± SD for every combination,
    then a final refit on the whole training set and evaluation on the test set.
-4. `KLASIFIKATORIŲ PALYGINIMAS`: comparison of the group's classifiers and error analysis.
+4. `POŽYMIŲ ATRANKA`: feature selection. Rank the features by how much they influence the class
+   (learned on training data only), choose the number of features `k` by CV for each classifier,
+   repeat the classification with the selected features and compare it with the all-features
+   model from section 3. See "Feature selection" below.
+5. `KLASIFIKATORIŲ PALYGINIMAS`: comparison of the group's classifiers and error analysis.
    Summary table, per-class metrics, confusion matrices, ROC/PR curves and misclassified objects.
 
 Rules:
@@ -66,11 +70,14 @@ to their own folder, passed as an `out_dir` / `out_path` default argument:
 | 1 | `exports/duomenys/` | `A28_cleaned.csv` (cleaned data with `ID`, NaNs not imputed), `duomenu_aprasas.csv` (features, classes, frequencies, balance, outliers, duplicates). Missing-value / input-error counts are only printed, not exported |
 | 2 | `exports/metodika/` | `imciu_indeksai.csv` (ID → train/test set and CV fold), `imciu_proporcijos.csv` (class proportions of every set and fold) |
 | 3 | `exports/individualus_tyrimas/<algoritmas>/` | one subfolder per classifier: `knn/`, `naive_bayes/`, `forest_ri/`. Each holds CV grid results (mean ± SD), default vs. tuned table, test metrics, ROC/PR, confusion matrix |
-| 4 | `exports/palyginimas/` | summary table of all classifiers, per-class metrics, confusion matrices, ROC/PR comparison, misclassified examples |
+| 4 | `exports/pozymiu_atranka/` | `pozymiu_svarba.csv` + bar chart (feature ranking on the whole training set), `k_cv.csv` + one figure (CV macro-F1 mean ± SD vs. `k` for all three classifiers), `visi_vs_atrinkti.csv` (all vs. selected features: CV and test metrics for each classifier). Per-classifier test outputs go to subfolders `knn/`, `naive_bayes/`, `forest_ri/` |
+| 5 | `exports/palyginimas/` | summary table of all classifiers, per-class metrics, confusion matrices, ROC/PR comparison, misclassified examples |
 
-In section 3, each classifier's functions write only to that classifier's subfolder
-(e.g. `out_dir='exports/individualus_tyrimas/knn'`). Results that combine several classifiers go to
-section 4 (`exports/palyginimas/`).
+In sections 3 and 4, each classifier's functions write only to that classifier's subfolder
+(e.g. `out_dir='exports/individualus_tyrimas/knn'`, `out_dir='exports/pozymiu_atranka/knn'`).
+The exceptions are the section 4 tables and figures that compare all vs. selected features or
+show `k` for all classifiers: they go to `exports/pozymiu_atranka/`. Results that compare the
+classifiers with each other go to section 5 (`exports/palyginimas/`).
 
 When starting a section, create its folder (`os.makedirs(out_dir, exist_ok=True)`) and use it
 instead of reusing another section's folder.
@@ -79,8 +86,9 @@ instead of reusing another section's folder.
 
 All group members must get identical splits, so these values are fixed:
 
-- **Features:** keep **all original features and all classes**. No correlation or variance-based
-  feature removal (unlike lab 3).
+- **Features:** keep **all original features and all classes** in sections 1–3. No correlation or
+  variance-based feature removal (unlike lab 3). Feature selection happens only in section 4,
+  inside the pipeline (see "Feature selection").
 - **Split:** `train_test_split(..., test_size=0.2, stratify=y, random_state=42)`. The test set keeps
   the original class proportions and is used **only once**, for the final model.
 - **CV:** `StratifiedKFold(n_splits=5, shuffle=True, random_state=42)` on the training set. Use
@@ -115,6 +123,33 @@ section 3 procedure: defaults vs. CV-tuned parameters, then the final test.
 - The grids are starting points. If the best value lands on the edge of a grid, widen the grid and
   record the final search bounds in the CSV / report.
 
+## Feature selection (section 4)
+
+Goal: find the features that influence the class the most and repeat the classification with
+them only.
+
+- **Method:** filter method `SelectKBest(score_func=partial(mutual_info_classif, random_state=42))`.
+  Mutual information captures nonlinear dependencies and does not depend on the classifier, so all
+  three classifiers use the same selector. Do not use correlation or variance-based removal.
+- **Pipeline:** insert the selector as step `('select', ...)` right before `clf`:
+  `SimpleImputer → RobustScaler → select → clf` (Forest-RI: `SimpleImputer → select → clf`).
+  Build it from section 3's chosen pipeline (`search.best_estimator_` params) or with
+  `build_pipeline`, never by selecting columns of `X_train` / `X_test` by hand.
+- **Number of features:** `select__k` ∈ {5, 10, 15, 20, 25, 30, 40, 48}, where 48 = all features
+  (the section 3 baseline). Tune `k` with `GridSearchCV(scoring='f1_macro')` on the same `cv` object
+  and the same selection rule (`select_best_index`). Keep the classifier's hyperparameters fixed at
+  the values chosen in section 3. If the best `k` lands on the edge, refine the grid around it.
+- **Feature ranking for the report:** fit the selector once on the whole `X_train` (after
+  imputation and scaling) and export the mutual-information score of every feature, sorted
+  descending, plus a bar chart. Also report which features the final model of each classifier
+  kept (`best_estimator_.named_steps['select'].get_support()`).
+- **All vs. selected:** for each classifier, report CV macro-F1 mean ± SD and test accuracy,
+  macro-F1 and balanced accuracy with all 48 features (from section 3) and with the selected `k`
+  features, in one table. Decide whether selection helps from the **CV** results, not the test.
+  The test set is only used to report the final selected-feature model once.
+- The selected-feature final model gets the same test outputs as in section 3 (see "Required
+  metrics and plots").
+
 ## Leakage rules: preprocessing only inside the pipeline
 
 Imputation and scaling parameters must be learned **only from training data**: from the training
@@ -135,6 +170,10 @@ Therefore:
   test set to improve the score.
 - **Balancing:** the classes are balanced, so first evaluate without balancing. If balancing is
   studied, it must happen only in the CV training part (`imblearn.pipeline.Pipeline`).
+- **Feature selection** uses the class labels, so it must be learned only from training data, like
+  imputation and scaling: inside the pipeline, from the training part of each CV fold, and from the
+  whole training set for the final model. Never rank or select features on the full dataset or
+  on `X_test`: that leaks test labels and gives an optimistic score.
 - Create a fresh, unfitted estimator for every parameter combination and CV iteration
   (`GridSearchCV` / `clone` do this).
 - Do not include `class` in the features.
@@ -177,10 +216,11 @@ no minority class.
 
 For CV results: mean ± SD of the primary metric for every parameter combination (CSV).
 
-Section 4 additionally requires:
+Section 5 additionally requires:
 
 - a summary table with one row per classifier: chosen parameters, CV macro-F1 mean ± SD, test
-  macro-F1 and balanced accuracy;
+  macro-F1 and balanced accuracy, plus the chosen `k` and the test macro-F1 with the selected
+  features from section 4;
 - per-class metrics for each classifier, shown separately;
 - at least 5 misclassified test objects (if that many exist) with their original index, feature
   values, true and predicted class, for the error analysis.

@@ -1,0 +1,2 @@
+- Po 1 klasifikavimo atrinkti pozymius, kurie daugiausia itakoja, atlikti vel klasifikavima
+- normavimas testinei aibei daromas mokymo aibes pagrindu
