@@ -1,0 +1,13 @@
+klasifikatorius,klasė,preciziškumas,jautrumas,F1,ROC-AUC,PR-AUC,objektų
+kNN,Class_1,0.9866,0.9933,0.9899,0.9998,0.9996,297
+kNN,Class_2,0.9966,0.9899,0.9932,1.0,0.9999,297
+kNN,Class_3,0.9966,0.9966,0.9966,1.0,0.9999,297
+kNN,Bendras,0.9933,0.9933,0.9933,0.9999,0.9998,891
+Naive Bayes,Class_1,1.0,1.0,1.0,1.0,1.0,297
+Naive Bayes,Class_2,0.9966,1.0,0.9983,1.0,1.0,297
+Naive Bayes,Class_3,1.0,0.9966,0.9983,1.0,1.0,297
+Naive Bayes,Bendras,0.9989,0.9989,0.9989,1.0,1.0,891
+Forest-RI,Class_1,1.0,1.0,1.0,1.0,1.0,297
+Forest-RI,Class_2,1.0,1.0,1.0,1.0,1.0,297
+Forest-RI,Class_3,1.0,1.0,1.0,1.0,1.0,297
+Forest-RI,Bendras,1.0,1.0,1.0,1.0,1.0,891

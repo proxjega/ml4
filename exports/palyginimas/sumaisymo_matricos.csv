@@ -1,0 +1,10 @@
+klasifikatorius,tikroji / prognozuota,Class_1,Class_2,Class_3
+kNN,Class_1,295,1,1
+kNN,Class_2,3,294,0
+kNN,Class_3,1,0,296
+Naive Bayes,Class_1,297,0,0
+Naive Bayes,Class_2,0,297,0
+Naive Bayes,Class_3,0,1,296
+Forest-RI,Class_1,297,0,0
+Forest-RI,Class_2,0,297,0
+Forest-RI,Class_3,0,0,297

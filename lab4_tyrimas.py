@@ -789,6 +789,109 @@ def export_common_k(sel_searches, out_dir='exports/pozymiu_atranka'):
     return best_k
 
 
+# ==============================================================================
+# 5. KLASIFIKATORIŲ PALYGINIMAS
+# ==============================================================================
+
+def plot_confusion_matrices(cms, classes, out_path):
+    """Visų klasifikatorių sumaišymo matricos viename paveiksle (po skydelį klasifikatoriui)."""
+    fig, axes = plt.subplots(1, len(cms), figsize=(4.4 * len(cms), 4.2))
+    vmax = max(cm.sum(axis=1).max() for cm in cms.values())
+    for ax, (name, cm) in zip(np.atleast_1d(axes), cms.items()):
+        ax.imshow(cm, cmap=CM_CMAP, vmin=0, vmax=vmax)
+        for (i, j), v in np.ndenumerate(cm):
+            ax.text(j, i, int(v), ha='center', va='center', fontsize=11,
+                    color='white' if v > 0.5 * vmax else '#1f1f1f')
+        ax.set(title=CLF_NAMES[name], xticks=range(len(classes)), yticks=range(len(classes)),
+               xticklabels=classes, yticklabels=classes,
+               xlabel='Prognozuota klasė', ylabel='Tikroji klasė')
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
+def compare_classifiers(base_searches, base_tests, sel_searches, sel_tests, k_common, X_test, y_test,
+                        out_dir='exports/palyginimas'):
+    """
+    Grupės klasifikatorių palyginimas ta pačia testavimo imtimi (3 skyriaus modeliai su visais
+    48 požymiais; 4 skyriaus rezultatai su bendru k pateikiami papildomuose stulpeliuose).
+    Išsaugo:
+      - suvestine.csv: po eilutę klasifikatoriui – parinkti parametrai, CV macro-F1 vid. ± SD,
+        testo macro-F1, balansuotas tikslumas ir tikslumas, klasifikatoriaus geriausias k (CV),
+        bendras k ir rezultatai su juo,
+      - klasiu_metrikos.csv: kiekvieno klasifikatoriaus kiekvienos klasės preciziškumas,
+        jautrumas, F1, ROC-AUC, PR-AUC ir objektų skaičius,
+      - sumaisymo_matricos.csv ir .png: visų klasifikatorių sumaišymo matricos,
+      - roc_pr_palyginimas.png: visų klasifikatorių ROC ir PR kreivės „viena prieš likusias“,
+      - klaidingi_objektai.csv: visi testavimo objektai, kuriuos suklydo bent vienas
+        klasifikatorius – ID, tikroji klasė, kiekvieno klasifikatoriaus prognozė ir požymių
+        reikšmės (neapdorotos, su NaN).
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    y_true = np.asarray(y_test)
+    classes = base_tests[next(iter(base_tests))]['classes']
+
+    summary, per_class, cm_rows, cms = [], [], [], {}
+    for name, search in base_searches.items():
+        res, sel = base_tests[name], sel_searches[name]
+        m = search.cv_results_['mean_test_score'][search.best_index_]
+        s = search.cv_results_['std_test_score'][search.best_index_]
+        k_i = [int(p['select__k']) for p in sel.cv_results_['params']].index(k_common)
+        sm = sel.cv_results_['mean_test_score'][k_i]
+        ss = sel.cv_results_['std_test_score'][k_i]
+        params = ', '.join(f"{k.removeprefix('clf__')}={v}" for k, v in search.best_params_.items())
+        summary.append({
+            'klasifikatorius': CLF_NAMES[name],
+            'parinkti parametrai': params,
+            'CV macro-F1 vid. ± SD': f"{m:.4f} ± {s:.4f}",
+            'testo macro-F1': round(f1_score(y_true, res['y_pred'], average='macro'), 4),
+            'testo balansuotas tikslumas': round(balanced_accuracy_score(y_true, res['y_pred']), 4),
+            'testo tikslumas': round(accuracy_score(y_true, res['y_pred']), 4),
+            'klaidų sk.': int((y_true != res['y_pred']).sum()),
+            'geriausias k (CV)': int(sel.best_params_['select__k']),
+            'bendras k': k_common,
+            'CV macro-F1 su bendru k': f"{sm:.4f} ± {ss:.4f}",
+            'testo macro-F1 su bendru k': round(f1_score(y_true, sel_tests[name]['y_pred'],
+                                                  average='macro'), 4),
+        })
+        metrics, _ = test_metrics(y_true, res['y_pred'], res['proba'], classes)
+        per_class.append(metrics.assign(klasifikatorius=CLF_NAMES[name]))
+        cms[name] = confusion_matrix(y_true, res['y_pred'], labels=classes)
+        for cls, row in zip(classes, cms[name]):
+            cm_rows.append({'klasifikatorius': CLF_NAMES[name], 'tikroji / prognozuota': cls,
+                            **dict(zip(classes, row))})
+
+    summary = pd.DataFrame(summary)
+    summary.to_csv(f"{out_dir}/suvestine.csv", index=False)
+    per_class = pd.concat(per_class, ignore_index=True)
+    per_class = per_class[['klasifikatorius'] + [c for c in per_class if c != 'klasifikatorius']]
+    per_class.to_csv(f"{out_dir}/klasiu_metrikos.csv", index=False)
+    pd.DataFrame(cm_rows).to_csv(f"{out_dir}/sumaisymo_matricos.csv", index=False)
+    plot_confusion_matrices(cms, classes, f"{out_dir}/sumaisymo_matricos.png")
+    plot_roc_pr(y_true, {n: r['proba'] for n, r in base_tests.items()}, classes,
+                f"{out_dir}/roc_pr_palyginimas.png")
+
+    # objektai, kuriuos suklydo bent vienas klasifikatorius
+    wrong = np.zeros(len(y_true), dtype=bool)
+    for res in base_tests.values():
+        wrong |= y_true != res['y_pred']
+    errors = pd.DataFrame({'ID': X_test.index[wrong], 'tikroji klasė': y_true[wrong]})
+    for name, res in base_tests.items():
+        errors[f"{CLF_NAMES[name]} prognozė"] = res['y_pred'][wrong]
+    errors['suklydusių sk.'] = sum((errors[f"{CLF_NAMES[n]} prognozė"] != errors['tikroji klasė'])
+                                   for n in base_tests).astype(int)
+    errors = pd.concat([errors.reset_index(drop=True),
+                        X_test.loc[wrong].reset_index(drop=True)], axis=1)
+    errors = errors.sort_values(['suklydusių sk.', 'ID'], ascending=[False, True])
+    errors.to_csv(f"{out_dir}/klaidingi_objektai.csv", index=False)
+
+    print("\nKlasifikatorių palyginimas (testavimo imtis):")
+    print(summary.to_string(index=False))
+    print(f"Klaidingai klasifikuoti testavimo objektai (bent vieno klasifikatoriaus): {len(errors)}")
+    print(errors.iloc[:, :6].to_string(index=False))
+    return summary, per_class, errors
+
+
 if __name__ == '__main__':
     pd.set_option('display.width', 200)
 
@@ -834,10 +937,12 @@ if __name__ == '__main__':
         nb_sel_search, 'naive_bayes', k_common, X_train, y_train, X_test, y_test)
     rf_sel_model, rf_sel_test, rf_sel_cols = fit_selected_model(
         rf_sel_search, 'forest_ri', k_common, X_train, y_train, X_test, y_test)
-    export_feature_selection_summary(
-        {'knn': knn_search, 'naive_bayes': nb_search, 'forest_ri': rf_search},
-        {'knn': knn_test, 'naive_bayes': nb_test, 'forest_ri': rf_test},
-        sel_searches,
-        {'knn': knn_sel_test, 'naive_bayes': nb_sel_test, 'forest_ri': rf_sel_test},
-        k_common, y_test,
-    )
+    base_searches = {'knn': knn_search, 'naive_bayes': nb_search, 'forest_ri': rf_search}
+    base_tests = {'knn': knn_test, 'naive_bayes': nb_test, 'forest_ri': rf_test}
+    sel_tests = {'knn': knn_sel_test, 'naive_bayes': nb_sel_test, 'forest_ri': rf_sel_test}
+    export_feature_selection_summary(base_searches, base_tests, sel_searches, sel_tests,
+                                     k_common, y_test)
+
+    # 5 skyrius
+    compare_classifiers(base_searches, base_tests, sel_searches, sel_tests, k_common,
+                        X_test, y_test)

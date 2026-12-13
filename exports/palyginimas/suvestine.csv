@@ -1,0 +1,4 @@
+klasifikatorius,parinkti parametrai,CV macro-F1 vid. ± SD,testo macro-F1,testo balansuotas tikslumas,testo tikslumas,klaidų sk.,geriausias k (CV),bendras k,CV macro-F1 su bendru k,testo macro-F1 su bendru k
+kNN,"metric=manhattan, n_neighbors=11, weights=distance",0.9910 ± 0.0014,0.9933,0.9933,0.9933,6,5,10,0.9994 ± 0.0007,1.0
+Naive Bayes,var_smoothing=1e-15,0.9983 ± 0.0010,0.9989,0.9989,0.9989,1,20,10,0.9992 ± 0.0007,1.0
+Forest-RI,"max_depth=None, max_features=log2, min_samples_leaf=1, n_estimators=500",0.9997 ± 0.0006,1.0,1.0,1.0,0,48,10,0.9994 ± 0.0007,1.0
