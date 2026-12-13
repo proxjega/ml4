@@ -314,18 +314,14 @@ def _style_axes(ax):
 
 def test_metrics(y_true, y_pred, proba, classes):
     """
-    Galutinio modelio kokybė testavimo imtyje:
-      - bendri: tikslumas, macro-F1, balansuotas tikslumas;
-      - kiekvienai klasei: preciziškumas, jautrumas, F1, objektų skaičius ir „viena prieš
-        likusias“ ROC-AUC bei PR-AUC (PR-AUC – trapecijų metodu, auc(recall, precision)).
+    Galutinio modelio kokybė testavimo imtyje. Grąžina dvi lenteles:
+      - klasių lentelė (po eilutę kiekvienai klasei ir eilutė „Bendras“): preciziškumas,
+        jautrumas, F1, „viena prieš likusias“ ROC-AUC bei PR-AUC (PR-AUC – trapecijų metodu,
+        auc(recall, precision)) ir objektų skaičius; „Bendras“ – klasių rodiklių macro vidurkis
+        (F1 – macro-F1) ir visų objektų skaičius;
+      - bendrų rodiklių lentelė (viena eilutė): tikslumas ir balansuotas tikslumas.
     proba stulpelių tvarka turi atitikti classes (modelio classes_).
-    Grąžina (bendrų rodiklių DataFrame, klasių rodiklių DataFrame).
     """
-    overall = pd.DataFrame([('tikslumas', accuracy_score(y_true, y_pred)),
-                            ('macro-F1', f1_score(y_true, y_pred, average='macro')),
-                            ('balansuotas tikslumas', balanced_accuracy_score(y_true, y_pred))],
-                           columns=['rodiklis', 'reikšmė'])
-
     rep = classification_report(y_true, y_pred, labels=classes, output_dict=True, zero_division=0)
     rows = []
     for j, cls in enumerate(classes):
@@ -335,10 +331,17 @@ def test_metrics(y_true, y_pred, proba, classes):
                      'preciziškumas': rep[cls]['precision'],
                      'jautrumas': rep[cls]['recall'],
                      'F1': rep[cls]['f1-score'],
-                     'objektų': int(rep[cls]['support']),
                      'ROC-AUC': roc_auc_score(pos, proba[:, j]),
-                     'PR-AUC': auc(rec, prec)})
-    return overall.round(4), pd.DataFrame(rows).round(4)
+                     'PR-AUC': auc(rec, prec),
+                     'objektų': int(rep[cls]['support'])})
+    per_class = pd.DataFrame(rows)
+    macro = {'klasė': 'Bendras',
+             **per_class.drop(columns=['klasė', 'objektų']).mean().to_dict(),
+             'objektų': len(y_true)}
+    per_class = pd.concat([per_class, pd.DataFrame([macro])], ignore_index=True).round(4)
+    overall = pd.DataFrame([{'tikslumas': accuracy_score(y_true, y_pred),
+                             'balansuotas tikslumas': balanced_accuracy_score(y_true, y_pred)}])
+    return per_class, overall.round(4)
 
 
 def plot_roc_pr(y_true, probas, classes, out_path):
@@ -399,9 +402,9 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
     (refit) iš naujo išmokė visoje mokymo imtyje: medianos ir IQR nustatyti iš naujo iš visos
     mokymo aibės. Testavimo imtis (neapdoroti duomenys su NaN) naudojama vieną kartą.
     Išsaugo:
-      - testo_metrikos.csv: tikslumas, macro-F1, balansuotas tikslumas,
-      - klasiu_metrikos.csv: kiekvienos klasės preciziškumas, jautrumas, F1, objektų skaičius,
-        ROC-AUC ir PR-AUC,
+      - testo_metrikos.csv: kiekvienos klasės preciziškumas, jautrumas, F1, ROC-AUC, PR-AUC ir
+        objektų skaičius; eilutėje „Bendras“ – jų macro vidurkis,
+      - tikslumas.csv: tikslumas ir balansuotas tikslumas,
       - sumaisymo_matrica.csv ir .png,
       - roc_pr_kreives.png: ROC ir PR kreivės „viena prieš likusias“.
     Grąžina {'y_pred', 'proba', 'classes'} 4 skyriaus (visi vs. atrinkti požymiai) ir
@@ -413,9 +416,9 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
     y_pred = model.predict(X_test)
     proba = model.predict_proba(X_test)
 
-    overall, per_class = test_metrics(y_test, y_pred, proba, classes)
-    overall.to_csv(f"{out_dir}/testo_metrikos.csv", index=False)
-    per_class.to_csv(f"{out_dir}/klasiu_metrikos.csv", index=False)
+    metrics, overall = test_metrics(y_test, y_pred, proba, classes)
+    metrics.to_csv(f"{out_dir}/testo_metrikos.csv", index=False)
+    overall.to_csv(f"{out_dir}/tikslumas.csv", index=False)
 
     cm = confusion_matrix(y_test, y_pred, labels=classes)
     pd.DataFrame(cm, index=pd.Index(classes, name='tikroji / prognozuota'),
@@ -426,8 +429,8 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
 
     params = {k.removeprefix('clf__'): v for k, v in search.best_params_.items()}
     print(f"Galutinis {CLF_NAMES[name]} modelis {params}, testavimo imtis: {len(y_test)} objektų")
+    print(metrics.to_string(index=False))
     print(overall.to_string(index=False))
-    print(per_class.to_string(index=False))
     print(pd.DataFrame(cm, index=classes, columns=classes).to_string())
     return {'y_pred': y_pred, 'proba': proba, 'classes': classes}
 

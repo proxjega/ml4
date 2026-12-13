@@ -1,4 +1,5 @@
-rodiklis,reikšmė
-tikslumas,0.9989
-macro-F1,0.9989
-balansuotas tikslumas,0.9989
+klasė,preciziškumas,jautrumas,F1,ROC-AUC,PR-AUC,objektų
+Class_1,1.0,1.0,1.0,1.0,1.0,297
+Class_2,0.9966,1.0,0.9983,1.0,1.0,297
+Class_3,1.0,0.9966,0.9983,1.0,1.0,297
+Bendras,0.9989,0.9989,0.9989,1.0,1.0,891
