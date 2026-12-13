@@ -3,3 +3,5 @@ kNN,Visi požymiai (3 sk.),48,0.9910 ± 0.0014,0.9933,0.9933,0.9933
 kNN,Atrinkti požymiai (k=5),5,0.9994 ± 0.0007,1.0,1.0,1.0
 Naive Bayes,Visi požymiai (3 sk.),48,0.9983 ± 0.0010,0.9989,0.9989,0.9989
 Naive Bayes,Atrinkti požymiai (k=20),20,0.9997 ± 0.0006,1.0,1.0,1.0
+Forest-RI,Visi požymiai (3 sk.),48,0.9997 ± 0.0006,1.0,1.0,1.0
+Forest-RI,Atrinkti požymiai (k=48),48,0.9997 ± 0.0006,1.0,1.0,1.0

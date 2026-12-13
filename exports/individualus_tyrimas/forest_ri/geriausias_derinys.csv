@@ -1,0 +1,2 @@
+max_depth,max_features,min_samples_leaf,n_estimators,macro_F1 vid.,macro_F1 SD,macro_F1 vid. ± SD
+,log2,1,500,0.9997,0.0006,0.9997 ± 0.0006

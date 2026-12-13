@@ -234,6 +234,16 @@ NB_PARAM_GRID = {
     'clf__var_smoothing': list(np.logspace(-15, -2, 14)),
 }
 
+# Forest-RI (Breimano atsitiktinis miškas: kiekviename mazge skaidymas parenkamas iš atsitiktinio
+# požymių poaibio). Numatytieji parametrai (100 medžių, sqrt, max_depth=None, min_samples_leaf=1)
+# patenka į tinklelį. 0.3 ir 0.5 – požymių dalis (48 požymiai → 14 ir 24 kiekviename mazge).
+FOREST_PARAM_GRID = {
+    'clf__n_estimators': [100, 300, 500],
+    'clf__max_features': ['sqrt', 'log2', 0.3, 0.5],
+    'clf__max_depth': [None, 10, 20],
+    'clf__min_samples_leaf': [1, 3, 5],
+}
+
 
 def select_best_index(cv_results):
     """
@@ -738,16 +748,23 @@ if __name__ == '__main__':
     nb_test = evaluate_final_model(nb_search, 'naive_bayes', X_test, y_test,
                                    out_dir='exports/individualus_tyrimas/naive_bayes')
 
+    rf_search = tune_classifier(pipelines['forest_ri'], FOREST_PARAM_GRID, X_train, y_train, cv,
+                                out_dir='exports/individualus_tyrimas/forest_ri')
+    rf_test = evaluate_final_model(rf_search, 'forest_ri', X_test, y_test,
+                                   out_dir='exports/individualus_tyrimas/forest_ri')
+
     # 4 skyrius
     rank_features(X_train, y_train)
     knn_sel_search, knn_sel_test, knn_sel_cols = tune_feature_selection(
         knn_search.best_estimator_, 'knn', X_train, y_train, X_test, y_test, cv)
     nb_sel_search, nb_sel_test, nb_sel_cols = tune_feature_selection(
         nb_search.best_estimator_, 'naive_bayes', X_train, y_train, X_test, y_test, cv)
+    rf_sel_search, rf_sel_test, rf_sel_cols = tune_feature_selection(
+        rf_search.best_estimator_, 'forest_ri', X_train, y_train, X_test, y_test, cv)
     export_feature_selection_summary(
-        {'knn': knn_search, 'naive_bayes': nb_search},
-        {'knn': knn_test, 'naive_bayes': nb_test},
-        {'knn': knn_sel_search, 'naive_bayes': nb_sel_search},
-        {'knn': knn_sel_test, 'naive_bayes': nb_sel_test},
+        {'knn': knn_search, 'naive_bayes': nb_search, 'forest_ri': rf_search},
+        {'knn': knn_test, 'naive_bayes': nb_test, 'forest_ri': rf_test},
+        {'knn': knn_sel_search, 'naive_bayes': nb_sel_search, 'forest_ri': rf_sel_search},
+        {'knn': knn_sel_test, 'naive_bayes': nb_sel_test, 'forest_ri': rf_sel_test},
         y_test,
     )
