@@ -1,5 +1,4 @@
 import os
-from functools import partial
 
 import matplotlib
 matplotlib.use('Agg')
@@ -7,9 +6,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.colors import LinearSegmentedColormap
-from sklearn.base import clone
+from sklearn.base import BaseEstimator, clone
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.feature_selection import SelectKBest, mutual_info_classif
+from sklearn.feature_selection import SelectorMixin, mutual_info_classif
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import (accuracy_score, auc, balanced_accuracy_score, classification_report,
                              confusion_matrix, f1_score, precision_recall_curve, roc_auc_score,
@@ -19,6 +18,7 @@ from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import RobustScaler
+from sklearn.utils.validation import validate_data
 
 RANDOM_STATE = 42
 
@@ -435,57 +435,18 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
 # ==============================================================================
 # 4. POŽYMIŲ ATRANKA
 # ==============================================================================
-# Filtro metodas SelectKBest(mutual_info_classif) – fiksuoja ir netiesinius ryšius,
-# nepriklauso nuo klasifikatoriaus, todėl tas pats atrankos žingsnis tinka visiems modeliams.
+# Filtro metodas mRMR (minimalus pertekliškumas – maksimalus reikšmingumas): požymiai renkami
+# godžiai pagal reikšmingumo (abipusė informacija su klase) ir pertekliškumo (|Spearmano ρ| su
+# jau atrinktais požymiais) skirtumą. Mokymo imtyje yra beveik identiškų požymių grupių, todėl
+# vienmatis filtras mažą k užpildytų tos pačios informacijos kopijomis. Metodas nepriklauso nuo
+# klasifikatoriaus, todėl tas pats atrankos žingsnis tinka visiems modeliams.
 K_GRID = [5, 10, 15, 20, 25, 30, 40, 48]
-
-
-def _mi_score_func(X, y):
-    """Abipusės informacijos (mutual information) įvertis su fiksuota sėkla."""
-    return mutual_info_classif(X, y, random_state=RANDOM_STATE)
-
-
-def rank_features(X_train, y_train, out_dir='exports/pozymiu_atranka'):
-    """
-    Apskaičiuoja kiekvieno požymio abipusės informacijos (MI) svarbą klasės atžvilgiu
-    tik visoje mokymo imtyje (po užpildymo mediana ir RobustScaler normavimo).
-    Išsaugo:
-      - pozymiu_svarba.csv: visi 48 požymiai, surikiuoti mažėjimo tvarka,
-      - pozymiu_svarba.png: horizontali stulpelinė diagrama.
-    """
-    os.makedirs(out_dir, exist_ok=True)
-    prep = Pipeline([('impute', SimpleImputer(strategy='median')), ('scale', RobustScaler())])
-    X_tr = prep.fit_transform(X_train)
-    scores = _mi_score_func(X_tr, y_train)
-
-    tab = pd.DataFrame({'požymis': X_train.columns, 'MI_svarba': scores})
-    tab = tab.sort_values('MI_svarba', ascending=False).reset_index(drop=True)
-    tab.insert(0, 'vieta', np.arange(1, len(tab) + 1))
-    tab['MI_svarba'] = tab['MI_svarba'].round(4)
-    tab.to_csv(f"{out_dir}/pozymiu_svarba.csv", index=False)
-
-    fig, ax = plt.subplots(figsize=(7.5, 10.5))
-    plot_df = tab.iloc[::-1]
-    ax.barh(plot_df['požymis'], plot_df['MI_svarba'], color='#257de0', alpha=0.88)
-    ax.set(
-        xlabel='Abipusė informacija (Mutual Information)',
-        ylabel='Požymis',
-        title='Požymių svarba klasei (mokymo imtis, n = 3564)',
-    )
-    _style_axes(ax)
-    fig.tight_layout()
-    fig.savefig(f"{out_dir}/pozymiu_svarba.png", dpi=150)
-    plt.close(fig)
-
-    print("\nTop 15 svarbiausių požymių pagal abipusę informaciją (mokymo imtis):")
-    print(tab.head(15).to_string(index=False))
-    return tab
 
 
 def mrmr_ranking(X, y):
     """
-    mRMR (minimalaus pertekliškumo – maksimalaus reikšmingumo) godusis požymių rikiavimas:
-      - reikšmingumas: MI su klase, normuota klasės entropija H(Y) (reikšmės 0–1),
+    mRMR godusis požymių rikiavimas:
+      - reikšmingumas: abipusė informacija su klase, normuota klasės entropija H(Y) (0–1),
       - pertekliškumas: vidutinė |Spearmano ρ| su jau atrinktais požymiais (0–1),
       - kiekviename žingsnyje atrenkamas požymis su didžiausiu reikšmingumo ir
         pertekliškumo skirtumu; pirmasis – didžiausio reikšmingumo požymis.
@@ -496,7 +457,7 @@ def mrmr_ranking(X, y):
     X = np.asarray(X, dtype=float)
     _, counts = np.unique(y, return_counts=True)
     p = counts / counts.sum()
-    relevance = _mi_score_func(X, y) / -(p * np.log(p)).sum()
+    relevance = mutual_info_classif(X, y, random_state=RANDOM_STATE) / -(p * np.log(p)).sum()
     corr = np.nan_to_num(np.abs(pd.DataFrame(X).corr(method='spearman').to_numpy()))
 
     remaining = list(range(X.shape[1]))
@@ -514,36 +475,59 @@ def mrmr_ranking(X, y):
     return np.array(order), relevance, np.array(redundancy), np.array(scores)
 
 
-def rank_features_mrmr(X_train, y_train, out_dir='exports/pozymiu_atranka'):
+class MRMRSelector(SelectorMixin, BaseEstimator):
     """
-    mRMR požymių rikiavimas tik visoje mokymo imtyje (po užpildymo mediana ir RobustScaler
-    normavimo), palyginimui su MI reitingu (rank_features).
+    mRMR atrankos žingsnis grandinei (žingsnis 'select', parametras select__k).
+    fit apskaičiuoja visą mRMR atrankos tvarką tik pateiktais (mokymo) duomenimis,
+    transform palieka k pirmųjų pagal šią tvarką požymių.
+    Atributai po fit:
+      - order_: požymių indeksai atrankos tvarka,
+      - relevance_: kiekvieno požymio reikšmingumas (pagal pradinį indeksą),
+      - redundancy_, scores_: pertekliškumas ir mRMR įvertis atrankos žingsnyje (order_ tvarka).
+    """
+
+    def __init__(self, k=10):
+        self.k = k
+
+    def fit(self, X, y):
+        X, y = validate_data(self, X, y)
+        if not 1 <= self.k <= X.shape[1]:
+            raise ValueError(f"k = {self.k} turi būti nuo 1 iki {X.shape[1]}")
+        self.order_, self.relevance_, self.redundancy_, self.scores_ = mrmr_ranking(X, y)
+        return self
+
+    def _get_support_mask(self):
+        mask = np.zeros(self.n_features_in_, dtype=bool)
+        mask[self.order_[:self.k]] = True
+        return mask
+
+
+def rank_features(X_train, y_train, out_dir='exports/pozymiu_atranka'):
+    """
+    mRMR požymių rikiavimas ataskaitai tik visoje mokymo imtyje (po užpildymo mediana ir
+    RobustScaler normavimo), naudojant tą patį MRMRSelector kaip grandinėje.
     Išsaugo:
-      - pozymiu_svarba_mrmr.csv: visi 48 požymiai mRMR atrankos tvarka su mRMR įverčiu,
-        normuota MI, pertekliškumu ir vieta pagal MI,
-      - pozymiu_svarba_mrmr.png: horizontali stulpelinė diagrama (mRMR įvertis ir normuota MI).
+      - pozymiu_svarba.csv: visi 48 požymiai mRMR atrankos tvarka su mRMR įverčiu,
+        reikšmingumu ir pertekliškumu,
+      - pozymiu_svarba.png: horizontali stulpelinė diagrama (mRMR įvertis ir reikšmingumas).
     """
     os.makedirs(out_dir, exist_ok=True)
     prep = Pipeline([('impute', SimpleImputer(strategy='median')), ('scale', RobustScaler())])
-    X_tr = prep.fit_transform(X_train)
-    order, relevance, redundancy, scores = mrmr_ranking(X_tr, y_train)
+    sel = MRMRSelector(k=X_train.shape[1]).fit(prep.fit_transform(X_train), y_train)
 
-    mi_rank = pd.Series(relevance, index=X_train.columns).rank(ascending=False, method='first')
-    cols = X_train.columns[order]
-    tab = pd.DataFrame({'vieta': np.arange(1, len(order) + 1),
-                        'požymis': cols,
-                        'mRMR_įvertis': np.round(scores, 4),
-                        'MI_norm': np.round(relevance[order], 4),
-                        'pertekliškumas': np.round(redundancy, 4),
-                        'MI_vieta': mi_rank[cols].astype(int).to_numpy()})
-    tab.to_csv(f"{out_dir}/pozymiu_svarba_mrmr.csv", index=False)
+    tab = pd.DataFrame({'vieta': np.arange(1, len(sel.order_) + 1),
+                        'požymis': X_train.columns[sel.order_],
+                        'mRMR_įvertis': np.round(sel.scores_, 4),
+                        'reikšmingumas': np.round(sel.relevance_[sel.order_], 4),
+                        'pertekliškumas': np.round(sel.redundancy_, 4)})
+    tab.to_csv(f"{out_dir}/pozymiu_svarba.csv", index=False)
 
     fig, ax = plt.subplots(figsize=(7.5, 10.5))
     plot_df = tab.iloc[::-1]
     ax.barh(plot_df['požymis'], plot_df['mRMR_įvertis'], color='#257de0', alpha=0.88,
-            label='mRMR įvertis (MI_norm − pertekliškumas)')
-    ax.scatter(plot_df['MI_norm'], plot_df['požymis'], color=BASELINE_COLOR, s=22, zorder=3,
-               label='MI_norm (reikšmingumas)')
+            label='mRMR įvertis (reikšmingumas − pertekliškumas)')
+    ax.scatter(plot_df['reikšmingumas'], plot_df['požymis'], color=BASELINE_COLOR, s=22,
+               zorder=3, label='reikšmingumas')
     ax.axvline(0, color='#1f1f1f', lw=0.8)
     ax.set(
         xlabel='Įvertis',
@@ -553,7 +537,7 @@ def rank_features_mrmr(X_train, y_train, out_dir='exports/pozymiu_atranka'):
     _style_axes(ax)
     ax.legend(loc='lower right', fontsize=8.5, frameon=False)
     fig.tight_layout()
-    fig.savefig(f"{out_dir}/pozymiu_svarba_mrmr.png", dpi=150)
+    fig.savefig(f"{out_dir}/pozymiu_svarba.png", dpi=150)
     plt.close(fig)
 
     print("\nTop 15 požymių pagal mRMR (mokymo imtis):")
@@ -564,11 +548,11 @@ def rank_features_mrmr(X_train, y_train, out_dir='exports/pozymiu_atranka'):
 def build_selection_pipeline(best_estimator):
     """
     Sukuria naują neišmokytą grandinę iš 3 skyriaus geriausio modelio, įterpiant
-    SelectKBest(mutual_info_classif) žingsnį 'select' tiesiai prieš 'clf'.
+    MRMRSelector žingsnį 'select' tiesiai prieš 'clf'.
     Klasifikatoriaus hiperparametrai lieka fiksuoti ties 3 skyriuje parinktomis reikšmėmis.
     """
     steps = [(name, clone(step)) for name, step in best_estimator.steps[:-1]]
-    steps.append(('select', SelectKBest(score_func=partial(mutual_info_classif, random_state=RANDOM_STATE))))
+    steps.append(('select', MRMRSelector()))
     clf_name, clf_step = best_estimator.steps[-1]
     steps.append((clf_name, clone(clf_step)))
     return Pipeline(steps)
@@ -580,7 +564,7 @@ def tune_feature_selection(best_estimator, name, X_train, y_train, X_test, y_tes
     Parenka geriausią požymių skaičių k (select__k) per tą patį 5 dalių CV ir
     įvertina galutinį modelį su atrinktais požymiais atskiroje testavimo imtyje.
     Išsaugo rezultatus out_dir (pagal nutylėjimą exports/pozymiu_atranka/<name>/),
-    įskaitant atrinktų požymių sąrašą atrinkti_pozymiai.csv.
+    įskaitant atrinktų požymių sąrašą mRMR atrankos tvarka atrinkti_pozymiai.csv.
     """
     if k_grid is None:
         k_grid = K_GRID
@@ -593,13 +577,12 @@ def tune_feature_selection(best_estimator, name, X_train, y_train, X_test, y_tes
     search = tune_classifier(sel_pipe, param_grid, X_train, y_train, cv, out_dir=out_dir)
 
     selector = search.best_estimator_.named_steps['select']
-    mask = selector.get_support()
-    selected_cols = list(X_train.columns[mask])
-    selected_scores = selector.scores_[mask]
-    sel_df = pd.DataFrame({'požymis': selected_cols, 'MI_svarba': np.round(selected_scores, 4)})
-    sel_df = sel_df.sort_values('MI_svarba', ascending=False).reset_index(drop=True)
+    idx = selector.order_[:selector.k]
+    sel_df = pd.DataFrame({'vieta': np.arange(1, len(idx) + 1),
+                           'požymis': X_train.columns[idx],
+                           'mRMR_įvertis': np.round(selector.scores_[:selector.k], 4)})
     sel_df.to_csv(f"{out_dir}/atrinkti_pozymiai.csv", index=False)
-    print(f"{CLF_NAMES[name]} atrinkti požymiai (k = {len(selected_cols)}): {', '.join(sel_df['požymis'])}")
+    print(f"{CLF_NAMES[name]} atrinkti požymiai (k = {len(idx)}): {', '.join(sel_df['požymis'])}")
 
     test_res = evaluate_final_model(search, name, X_test, y_test, out_dir=out_dir)
     return search, test_res, list(sel_df['požymis'])
@@ -669,7 +652,7 @@ def export_feature_selection_summary(base_searches, base_tests, sel_searches, se
     ax.set(
         xlabel='Atrinktų požymių skaičius k',
         ylabel='CV Macro-F1 vidurkis (± SD)',
-        title='Požymių atranka (SelectKBest, MI): CV kokybės priklausomybė nuo k',
+        title='Požymių atranka (mRMR): CV kokybės priklausomybė nuo k',
     )
     _style_axes(ax)
     ax.legend(loc='lower right', fontsize=8.5, frameon=False)
@@ -710,7 +693,6 @@ if __name__ == '__main__':
 
     # 4 skyrius
     rank_features(X_train, y_train)
-    rank_features_mrmr(X_train, y_train)
     nb_sel_search, nb_sel_test, nb_sel_cols = tune_feature_selection(
         nb_search.best_estimator_, 'naive_bayes', X_train, y_train, X_test, y_test, cv)
     export_feature_selection_summary(

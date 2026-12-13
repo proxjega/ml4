@@ -97,7 +97,7 @@ to their own folder, passed as an `out_dir` / `out_path` default argument:
 | 1 | `exports/duomenys/` | `A28_cleaned.csv` (cleaned data with `ID`, NaNs not imputed), `duomenu_aprasas.csv` (features, classes, frequencies, balance, outliers, duplicates). Missing-value / input-error counts are only printed, not exported |
 | 2 | `exports/metodika/` | `imciu_indeksai.csv` (ID → train/test set and CV fold), `imciu_proporcijos.csv` (class proportions of every set and fold) |
 | 3 | `exports/individualus_tyrimas/<algoritmas>/` | one subfolder per classifier: `knn/`, `naive_bayes/`, `forest_ri/`. Each holds CV grid results (mean ± SD), default vs. tuned table, test metrics, ROC/PR, confusion matrix |
-| 4 | `exports/pozymiu_atranka/` | `pozymiu_svarba_mrmr.csv` + bar chart (mRMR feature ranking on the whole training set), `pozymiu_svarba.csv` + bar chart (univariate MI ranking, for comparison only), `k_cv.csv` + one figure (CV macro-F1 mean ± SD vs. `k` for all three classifiers), `visi_vs_atrinkti.csv` (all vs. selected features: CV and test metrics for each classifier). Per-classifier subfolders `knn/`, `naive_bayes/`, `forest_ri/` hold the `k` grid results (`cv_deriniai.csv`, `geriausias_derinys.csv`), the kept features (`atrinkti_pozymiai.csv`) and the test outputs |
+| 4 | `exports/pozymiu_atranka/` | `pozymiu_svarba.csv` + bar chart (mRMR feature ranking on the whole training set), `k_cv.csv` + one figure (CV macro-F1 mean ± SD vs. `k` for all three classifiers), `visi_vs_atrinkti.csv` (all vs. selected features: CV and test metrics for each classifier). Per-classifier subfolders `knn/`, `naive_bayes/`, `forest_ri/` hold the `k` grid results (`cv_deriniai.csv`, `geriausias_derinys.csv`), the kept features (`atrinkti_pozymiai.csv`) and the test outputs |
 | 5 | `exports/palyginimas/` | summary table of all classifiers, per-class metrics, confusion matrices, ROC/PR comparison, misclassified examples |
 
 In sections 3 and 4, each classifier's functions write only to that classifier's subfolder
@@ -183,10 +183,8 @@ them only.
 - **Feature ranking for the report:** run mRMR once on the whole `X_train` (after imputation and
   scaling) and export every feature in selection order with its mRMR score, relevance and
   redundancy, plus a bar chart. Also report which features the final model of each classifier
-  kept (`best_estimator_.named_steps['select'].get_support()`).
-- **MI ranking (comparison only):** the univariate MI ranking on the whole `X_train` is exported
-  next to the mRMR ranking, to show how accounting for redundancy changes the order. It is not
-  used for selection.
+  kept (`best_estimator_.named_steps['select'].get_support()`). No separate univariate MI ranking
+  is exported.
 - **All vs. selected:** for each classifier, report CV macro-F1 mean ± SD and test accuracy,
   macro-F1 and balanced accuracy with all 48 features (from section 3) and with the selected `k`
   features, in one table. Decide whether selection helps from the **CV** results, not the test.
@@ -243,17 +241,16 @@ Therefore:
   That refits the imputer and scaler on the whole training set. Then call `predict` /
   `predict_proba` on the raw `X_test` once.
 - **Section 4:** `mrmr_ranking(X, y)` implements the greedy mRMR order and scores.
-  `rank_features_mrmr(X_train, y_train)` exports the mRMR ranking and `rank_features(X_train,
-  y_train)` the MI comparison ranking.
-  **Not done yet:** `build_selection_pipeline` still inserts
-  `SelectKBest(partial(mutual_info_classif, random_state=42))`. It must be replaced by an mRMR
-  selector step (an sklearn transformer built on `mrmr_ranking`, with parameter `k`, kept as step
-  `select` so that `select__k` and `get_support()` keep working). Until then the section 4
-  pipeline results are MI-based and do not match this protocol.
+  `MRMRSelector(k)` is the sklearn selector step built on it (`SelectorMixin`): `fit` computes the
+  full mRMR order on the data it gets, `get_support()` keeps the first `k`. Fitted attributes:
+  `order_` (feature indices in selection order), `relevance_` (per original feature),
+  `redundancy_` and `scores_` (in `order_` order). `rank_features(X_train, y_train)` exports the
+  mRMR ranking with the same selector.
   `tune_feature_selection(search.best_estimator_, name, X_train, y_train, X_test, y_test, cv)`
   builds the selection pipeline with `build_selection_pipeline` (copies of section 3's chosen
-  steps, `select` inserted before `clf`), tunes `select__k` over `K_GRID` with `tune_classifier`,
-  saves `atrinkti_pozymiai.csv` and evaluates once on the test set. It returns
+  steps, `MRMRSelector` inserted as step `select` before `clf`), tunes `select__k` over `K_GRID`
+  with `tune_classifier`, saves `atrinkti_pozymiai.csv` (kept features in mRMR order) and
+  evaluates once on the test set. It returns
   `(search, test_res, selected_features)`. `export_feature_selection_summary(base_searches,
   base_tests, sel_searches, sel_tests, y_test)` takes dicts keyed by classifier name
   (`knn`, `naive_bayes`, `forest_ri`) and writes `k_cv.csv` / `k_cv.png` and
