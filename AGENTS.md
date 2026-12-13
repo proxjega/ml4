@@ -19,6 +19,33 @@ Run it with:
 python lab4_tyrimas.py
 ```
 
+## Dataset meaning
+
+`A28.csv` is a **subset** of the UCI *Sensorless Drive Diagnosis* dataset. The data is used to
+diagnose the state of an electric drive from the motor current signals. One row is one
+measurement / drive-state case.
+
+- **Original UCI set:** 58 509 objects, 11 equally sized drive-state classes (`Class_1`–`Class_11`).
+  The currents were measured in two phases under different operating conditions (different speeds,
+  load moments and load forces).
+- **This assignment's file is not the full set:** it has 4500 objects and only 3 of the 11 classes
+  (`Class_1`, `Class_2`, `Class_3`, 1500 each). Draw conclusions only about these 3 classes.
+  Do not compare the results directly with published results on the full 11-class set. Do not
+  claim the model generalizes to the other drive states.
+- **Features:** generated with Empirical Mode Decomposition (EMD). The first three intrinsic mode
+  functions (IMF) and the residual of the two phase currents were taken, and statistical
+  characteristics of those sequences were computed (mean, standard deviation, skewness,
+  kurtosis, etc.). In this file they are named `V01`–`V48`.
+- **No physical names per feature:** UCI gives no reliable one-to-one mapping from each `V` column
+  to a physical name and unit. Do not invent a physical interpretation for individual features
+  (e.g. "V07 is the phase-2 IMF1 kurtosis") in code, comments, plots or the report. Treat them as
+  numeric signal descriptors. Feature-importance results (section 4) are reported by `V` name only.
+- **No fault names per class:** UCI gives the classes only as numbers, without semantic fault
+  names. Refer to them as `Class_1`–`Class_3` (drive states) and do not invent fault meanings.
+- The input errors fixed in section 1 (the `value=` prefix in `V01`, non-numeric `V12` tokens,
+  values with too many significant digits) and the missing values are specific to the assignment
+  copy. The original UCI file has no missing values.
+
 ## Code structure: sections
 
 The script is divided into numbered sections marked by banner comments:
