@@ -440,7 +440,7 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
 # jau atrinktais požymiais) skirtumą. Mokymo imtyje yra beveik identiškų požymių grupių, todėl
 # vienmatis filtras mažą k užpildytų tos pačios informacijos kopijomis. Metodas nepriklauso nuo
 # klasifikatoriaus, todėl tas pats atrankos žingsnis tinka visiems modeliams.
-K_GRID = [5, 10, 15, 20, 25, 30, 40, 48]
+K_GRID = [2, 3, 5, 10, 15, 20, 25, 30, 40, 48]
 
 
 def mrmr_ranking(X, y):
@@ -693,10 +693,14 @@ if __name__ == '__main__':
 
     # 4 skyrius
     rank_features(X_train, y_train)
+    knn_sel_search, knn_sel_test, knn_sel_cols = tune_feature_selection(
+        knn_search.best_estimator_, 'knn', X_train, y_train, X_test, y_test, cv)
     nb_sel_search, nb_sel_test, nb_sel_cols = tune_feature_selection(
         nb_search.best_estimator_, 'naive_bayes', X_train, y_train, X_test, y_test, cv)
     export_feature_selection_summary(
-        {'naive_bayes': nb_search}, {'naive_bayes': nb_test},
-        {'naive_bayes': nb_sel_search}, {'naive_bayes': nb_sel_test},
+        {'knn': knn_search, 'naive_bayes': nb_search},
+        {'knn': knn_test, 'naive_bayes': nb_test},
+        {'knn': knn_sel_search, 'naive_bayes': nb_sel_search},
+        {'knn': knn_sel_test, 'naive_bayes': nb_sel_test},
         y_test,
     )

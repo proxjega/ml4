@@ -176,7 +176,7 @@ them only.
   `SimpleImputer → RobustScaler → select → clf` (Forest-RI: `SimpleImputer → select → clf`).
   Build it from section 3's chosen pipeline (`search.best_estimator_` params) or with
   `build_pipeline`, never by selecting columns of `X_train` / `X_test` by hand.
-- **Number of features:** `select__k` ∈ {5, 10, 15, 20, 25, 30, 40, 48}, where 48 = all features
+- **Number of features:** `select__k` ∈ {2, 3, 5, 10, 15, 20, 25, 30, 40, 48}, where 48 = all features
   (the section 3 baseline). Tune `k` with `GridSearchCV(scoring='f1_macro')` on the same `cv` object
   and the same selection rule (`select_best_index`). Keep the classifier's hyperparameters fixed at
   the values chosen in section 3. If the best `k` lands on the edge, refine the grid around it.
