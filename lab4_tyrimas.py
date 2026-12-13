@@ -435,6 +435,49 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
     return {'y_pred': y_pred, 'proba': proba, 'classes': classes}
 
 
+def knn_misclassified(search, X_train, y_train, X_test, y_test, test_res,
+                      out_dir='exports/individualus_tyrimas/knn'):
+    """
+    kNN klaidų analizė: kiekvienam klaidingai klasifikuotam testavimo objektui –
+    prognozuotos klasės tikimybė, artimiausių kaimynų klasės (pagal galutinio modelio metriką
+    ir k) ir požymis, kuriuo objektas labiausiai nutolęs nuo savo tikrosios klasės mokymo
+    medianos. Nuotolis |reikšmė − mediana| / IQR matuojamas normuotoje erdvėje (RobustScaler,
+    tas pats mastelis, kuriuo kNN skaičiuoja atstumus); medianos – tik iš X_train.
+    Išsaugo klaidingi_objektai.csv.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    model = search.best_estimator_
+    prep, knn = model[:-1], model[-1]
+    classes = test_res['classes']
+    y_true, y_pred = np.asarray(y_test), test_res['y_pred']
+    y_tr = np.asarray(y_train)
+
+    Z_train = pd.DataFrame(prep.transform(X_train), columns=X_train.columns)
+    Z_test = prep.transform(X_test)
+    scaled_med = Z_train.groupby(y_tr).median()
+
+    rows = []
+    for i in np.flatnonzero(y_true != y_pred):
+        true_cls, pred_cls = y_true[i], y_pred[i]
+        _, nb = knn.kneighbors(Z_test[i:i + 1])
+        votes = pd.Series(y_tr[nb[0]]).value_counts()
+        dev = (pd.Series(Z_test[i], index=X_train.columns) - scaled_med.loc[true_cls]).abs()
+        feat = dev.idxmax()
+        rows.append({'ID': X_test.index[i],
+                     'tikroji klasė': true_cls,
+                     'prognozuota klasė': pred_cls,
+                     'prognozuotos klasės tikimybė': round(
+                         test_res['proba'][i, classes.index(pred_cls)], 3),
+                     'kaimynų klasės (iš k)': ' / '.join(f"{n} {c}" for c, n in votes.items()),
+                     'labiausiai nutolęs požymis (IQR nuo klasės medianos)':
+                         f"{feat} ({dev[feat]:.1f})"})
+    out = pd.DataFrame(rows)
+    out.to_csv(f"{out_dir}/klaidingi_objektai.csv", index=False)
+    print(f"kNN klaidingai klasifikuoti testavimo objektai: {len(out)}")
+    print(out.to_string(index=False))
+    return out
+
+
 # ==============================================================================
 # 4. POŽYMIŲ ATRANKA
 # ==============================================================================
@@ -688,6 +731,7 @@ if __name__ == '__main__':
                                  out_dir='exports/individualus_tyrimas/knn')
     knn_test = evaluate_final_model(knn_search, 'knn', X_test, y_test,
                                     out_dir='exports/individualus_tyrimas/knn')
+    knn_misclassified(knn_search, X_train, y_train, X_test, y_test, knn_test)
 
     nb_search = tune_classifier(pipelines['naive_bayes'], NB_PARAM_GRID, X_train, y_train, cv,
                                 out_dir='exports/individualus_tyrimas/naive_bayes')
