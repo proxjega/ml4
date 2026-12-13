@@ -237,8 +237,9 @@ NB_PARAM_GRID = {
 # Forest-RI (Breimano atsitiktinis miškas: kiekviename mazge skaidymas parenkamas iš atsitiktinio
 # požymių poaibio). Numatytieji parametrai (100 medžių, sqrt, max_depth=None, min_samples_leaf=1)
 # patenka į tinklelį. 0.3 ir 0.5 – požymių dalis (48 požymiai → 14 ir 24 kiekviename mazge).
+# Pradinės n_estimators ribos buvo 100..500; kadangi 500 atsidūrė ant krašto, praplėsta iki 1000.
 FOREST_PARAM_GRID = {
-    'clf__n_estimators': [100, 300, 500],
+    'clf__n_estimators': [100, 300, 500, 1000],
     'clf__max_features': ['sqrt', 'log2', 0.3, 0.5],
     'clf__max_depth': [None, 10, 20],
     'clf__min_samples_leaf': [1, 3, 5],
