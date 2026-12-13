@@ -180,6 +180,14 @@ them only.
   (the section 3 baseline). Tune `k` with `GridSearchCV(scoring='f1_macro')` on the same `cv` object
   and the same selection rule (`select_best_index`). Keep the classifier's hyperparameters fixed at
   the values chosen in section 3. If the best `k` lands on the edge, refine the grid around it.
+- **Common `k` for the classification after selection: `k = 10`.** So that the classifiers are
+  compared on the same feature set, all three use the same `k`. It is chosen in `k_bendras.csv`
+  (`export_common_k`) with `select_best_index` applied to the average of the three classifiers' CV
+  macro-F1 means and SDs: `k` = 10, 20 and 25 have the highest average (0.9993), and `k = 10` has
+  the smallest average SD (0.0007). The kept features are the first 10 in the mRMR order:
+  V20, V08, V11, V21, V09, V19, V07, V23, V12, V22. The final selected-feature models (test
+  outputs, `visi_vs_atrinkti.csv`, section 5 summary) use `select__k = 10` for every classifier;
+  each classifier's own best `k` (kNN 5, Naive Bayes 20, Forest-RI 48) is only reported from CV.
 - **Feature ranking for the report:** run mRMR once on the whole `X_train` (after imputation and
   scaling) and export every feature in selection order with its mRMR score, relevance and
   redundancy, plus a bar chart. Also report which features the final model of each classifier
