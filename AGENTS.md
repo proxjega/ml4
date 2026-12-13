@@ -97,11 +97,12 @@ to their own folder, passed as an `out_dir` / `out_path` default argument:
 | 1 | `exports/duomenys/` | `A28_cleaned.csv` (cleaned data with `ID`, NaNs not imputed), `duomenu_aprasas.csv` (features, classes, frequencies, balance, outliers, duplicates). Missing-value / input-error counts are only printed, not exported |
 | 2 | `exports/metodika/` | `imciu_indeksai.csv` (ID → train/test set and CV fold), `imciu_proporcijos.csv` (class proportions of every set and fold) |
 | 3 | `exports/individualus_tyrimas/<algoritmas>/` | one subfolder per classifier: `knn/`, `naive_bayes/`, `forest_ri/`. Each holds CV grid results (mean ± SD), default vs. tuned table, test metrics, ROC/PR, confusion matrix |
-| 4 | `exports/pozymiu_atranka/` | `pozymiu_svarba.csv` + bar chart (mRMR feature ranking on the whole training set), `k_cv.csv` + one figure (CV macro-F1 mean ± SD vs. `k` for all three classifiers), `visi_vs_atrinkti.csv` (all vs. selected features: CV and test metrics for each classifier). Per-classifier subfolders `knn/`, `naive_bayes/`, `forest_ri/` hold the `k` grid results (`cv_deriniai.csv`, `geriausias_derinys.csv`), the kept features (`atrinkti_pozymiai.csv`) and the test outputs |
+| 4 | `exports/pozymiu_atranka/` | `pozymiu_svarba.csv` + bar chart (mRMR feature ranking on the whole training set), `k_cv.csv` + one figure (CV macro-F1 mean ± SD vs. `k` for all three classifiers), `k_bendras.csv` (one row per `k`: each classifier's CV macro-F1 mean ± SD, their average and average SD, and the common `k` chosen with `select_best_index`), `visi_vs_atrinkti.csv` (all vs. selected features: CV and test metrics for each classifier). Per-classifier subfolders `knn/`, `naive_bayes/`, `forest_ri/` hold only the `k` grid CV results (`cv_deriniai.csv`, `geriausias_derinys.csv` = the classifier's own best `k`). The repeated classification with the common `k = 10` and the section 3 hyperparameters goes to `pakartotinis_klasifikavimas/<algoritmas>/` (`knn/`, `naive_bayes/`, `forest_ri/`): the kept features (`atrinkti_pozymiai.csv`) and the test outputs (test metrics, accuracy, confusion matrix, ROC/PR) |
 | 5 | `exports/palyginimas/` | summary table of all classifiers, per-class metrics, confusion matrices, ROC/PR comparison, misclassified examples |
 
 In sections 3 and 4, each classifier's functions write only to that classifier's subfolder
-(e.g. `out_dir='exports/individualus_tyrimas/knn'`, `out_dir='exports/pozymiu_atranka/knn'`).
+(e.g. `out_dir='exports/individualus_tyrimas/knn'`, `out_dir='exports/pozymiu_atranka/knn'`,
+`out_dir='exports/pozymiu_atranka/pakartotinis_klasifikavimas/knn'`).
 The exceptions are the section 4 tables and figures that compare all vs. selected features or
 show `k` for all classifiers: they go to `exports/pozymiu_atranka/`. Results that compare the
 classifiers with each other go to section 5 (`exports/palyginimas/`).
@@ -180,6 +181,19 @@ them only.
   (the section 3 baseline). Tune `k` with `GridSearchCV(scoring='f1_macro')` on the same `cv` object
   and the same selection rule (`select_best_index`). Keep the classifier's hyperparameters fixed at
   the values chosen in section 3. If the best `k` lands on the edge, refine the grid around it.
+- **Common `k` for the classification after selection: `k = 10`.** So that the classifiers are
+  compared on the same feature set, all three use the same `k`. It is chosen in `k_bendras.csv`
+  (`export_common_k`) with `select_best_index` applied to the average of the three classifiers' CV
+  macro-F1 means and SDs: `k` = 10, 20 and 25 have the highest average (0.9993), and `k = 10` has
+  the smallest average SD (0.0007). The kept features are the first 10 in the mRMR order:
+  V20, V08, V11, V21, V09, V19, V07, V23, V12, V22. The final selected-feature models (test
+  outputs, `visi_vs_atrinkti.csv`, section 5 summary) use `select__k = 10` for every classifier;
+  each classifier's own best `k` (kNN 5, Naive Bayes 20, Forest-RI 48) is only reported from CV.
+- **Repeated classification:** the classifiers' hyperparameters are **not tuned again**. Each
+  final model uses exactly the hyperparameters chosen in section 3 plus `select__k = 10`, is
+  refit once on all of `X_train` and evaluated once on `X_test`. Its outputs go to
+  `exports/pozymiu_atranka/pakartotinis_klasifikavimas/<algoritmas>/`, separately from the `k`
+  grid results in `exports/pozymiu_atranka/<algoritmas>/`.
 - **Feature ranking for the report:** run mRMR once on the whole `X_train` (after imputation and
   scaling) and export every feature in selection order with its mRMR score, relevance and
   redundancy, plus a bar chart. Also report which features the final model of each classifier
@@ -246,15 +260,21 @@ Therefore:
   `order_` (feature indices in selection order), `relevance_` (per original feature),
   `redundancy_` and `scores_` (in `order_` order). `rank_features(X_train, y_train)` exports the
   mRMR ranking with the same selector.
-  `tune_feature_selection(search.best_estimator_, name, X_train, y_train, X_test, y_test, cv)`
-  builds the selection pipeline with `build_selection_pipeline` (copies of section 3's chosen
-  steps, `MRMRSelector` inserted as step `select` before `clf`), tunes `select__k` over `K_GRID`
-  with `tune_classifier`, saves `atrinkti_pozymiai.csv` (kept features in mRMR order) and
-  evaluates once on the test set. It returns
-  `(search, test_res, selected_features)`. `export_feature_selection_summary(base_searches,
-  base_tests, sel_searches, sel_tests, y_test)` takes dicts keyed by classifier name
-  (`knn`, `naive_bayes`, `forest_ri`) and writes `k_cv.csv` / `k_cv.png` and
-  `visi_vs_atrinkti.csv`. Add every classifier to these dicts.
+  `tune_feature_selection(search.best_estimator_, name, X_train, y_train, cv)` builds the
+  selection pipeline with `build_selection_pipeline` (copies of section 3's chosen steps,
+  `MRMRSelector` inserted as step `select` before `clf`) and tunes `select__k` over `K_GRID` with
+  `tune_classifier` (CV only, no test). It returns the `GridSearchCV` object.
+  `export_common_k(sel_searches)` writes `k_bendras.csv` and returns the common `k` (10).
+  `fit_selected_model(sel_search, name, k, X_train, y_train, X_test, y_test)` refits a clone of the
+  selection pipeline with `select__k = k` on all of `X_train`, saves `atrinkti_pozymiai.csv` (kept
+  features in mRMR order) and evaluates once on the test set, all in
+  `exports/pozymiu_atranka/pakartotinis_klasifikavimas/<name>/`. It returns
+  `(model, test_res, selected_features)`. `evaluate_final_model(model, ...)` takes a fitted
+  pipeline (section 3 passes `search.best_estimator_`).
+  `export_feature_selection_summary(base_searches, base_tests, sel_searches, sel_tests, k_common,
+  y_test)` takes dicts keyed by classifier name (`knn`, `naive_bayes`, `forest_ri`) and writes
+  `k_cv.csv` / `k_cv.png` and `visi_vs_atrinkti.csv` (all 48 vs. the common `k`). Add every
+  classifier to these dicts.
 
 ## Required metrics and plots
 

@@ -406,12 +406,13 @@ def plot_confusion_matrix(cm, classes, title, out_path):
     plt.close(fig)
 
 
-def evaluate_final_model(search, name, X_test, y_test, out_dir):
+def evaluate_final_model(model, name, X_test, y_test, out_dir):
     """
     Galutinis modelis ir jo įvertinimas testavimo imtyje.
-    search.best_estimator_ – visa grandinė su parinktais hiperparametrais, kurią GridSearchCV
-    (refit) iš naujo išmokė visoje mokymo imtyje: medianos ir IQR nustatyti iš naujo iš visos
-    mokymo aibės. Testavimo imtis (neapdoroti duomenys su NaN) naudojama vieną kartą.
+    model – visa grandinė su parinktais hiperparametrais, išmokyta visoje mokymo imtyje
+    (3 skyriuje – search.best_estimator_ po GridSearchCV refit, 4 skyriuje – grandinė su
+    bendru k): medianos ir IQR nustatyti iš visos mokymo aibės. Testavimo imtis (neapdoroti
+    duomenys su NaN) naudojama vieną kartą.
     Išsaugo:
       - testo_metrikos.csv: kiekvienos klasės preciziškumas, jautrumas, F1, ROC-AUC, PR-AUC ir
         objektų skaičius; eilutėje „Bendras“ – jų macro vidurkis,
@@ -422,7 +423,6 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
     5 skyriaus (klasifikatorių palyginimas) lentelėms.
     """
     os.makedirs(out_dir, exist_ok=True)
-    model = search.best_estimator_
     classes = list(model.classes_)
     y_pred = model.predict(X_test)
     proba = model.predict_proba(X_test)
@@ -438,8 +438,10 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
                           f"{out_dir}/sumaisymo_matrica.png")
     plot_roc_pr(y_test, {name: proba}, classes, f"{out_dir}/roc_pr_kreives.png")
 
-    params = {k.removeprefix('clf__'): v for k, v in search.best_params_.items()}
-    print(f"Galutinis {CLF_NAMES[name]} modelis {params}, testavimo imtis: {len(y_test)} objektų")
+    steps = ' → '.join(type(step).__name__ for step in model.named_steps.values())
+    k_info = f", k = {model.named_steps['select'].k}" if 'select' in model.named_steps else ''
+    print(f"Galutinis {CLF_NAMES[name]} modelis ({steps}{k_info}), "
+          f"testavimo imtis: {len(y_test)} objektų")
     print(metrics.to_string(index=False))
     print(overall.to_string(index=False))
     print(pd.DataFrame(cm, index=classes, columns=classes).to_string())
@@ -615,43 +617,63 @@ def build_selection_pipeline(best_estimator):
     return Pipeline(steps)
 
 
-def tune_feature_selection(best_estimator, name, X_train, y_train, X_test, y_test, cv,
-                           k_grid=None, out_dir=None):
+def tune_feature_selection(best_estimator, name, X_train, y_train, cv, k_grid=None, out_dir=None):
     """
-    Parenka geriausią požymių skaičių k (select__k) per tą patį 5 dalių CV ir
-    įvertina galutinį modelį su atrinktais požymiais atskiroje testavimo imtyje.
-    Išsaugo rezultatus out_dir (pagal nutylėjimą exports/pozymiu_atranka/<name>/),
-    įskaitant atrinktų požymių sąrašą mRMR atrankos tvarka atrinkti_pozymiai.csv.
+    Požymių skaičiaus k (select__k) CV tyrimas vienam klasifikatoriui per tą patį 5 dalių CV,
+    klasifikatoriaus hiperparametrai fiksuoti ties 3 skyriuje parinktomis reikšmėmis.
+    Išsaugo cv_deriniai.csv ir geriausias_derinys.csv (paties klasifikatoriaus geriausias k)
+    out_dir (pagal nutylėjimą exports/pozymiu_atranka/<name>/). Testavimo imtis nenaudojama:
+    galutinis modelis su bendru k – fit_selected_model.
+    Grąžina išmokytą GridSearchCV objektą.
     """
     if k_grid is None:
         k_grid = K_GRID
     if out_dir is None:
         out_dir = f"exports/pozymiu_atranka/{name}"
+    sel_pipe = build_selection_pipeline(best_estimator)
+    return tune_classifier(sel_pipe, {'select__k': list(k_grid)}, X_train, y_train, cv,
+                           out_dir=out_dir)
+
+
+def fit_selected_model(sel_search, name, k, X_train, y_train, X_test, y_test, out_dir=None):
+    """
+    Pakartotinis klasifikavimas su atrinktais požymiais: 4 skyriaus grandinė
+    (3 skyriaus hiperparametrai + MRMRSelector) su bendru k (export_common_k) iš naujo
+    išmokoma visoje mokymo imtyje (užpildymas, normavimas ir mRMR – tik iš X_train) ir
+    vieną kartą įvertinama testavimo imtyje.
+    Išsaugo out_dir (pagal nutylėjimą
+    exports/pozymiu_atranka/pakartotinis_klasifikavimas/<name>/):
+      - atrinkti_pozymiai.csv: galutinio modelio paliktų požymių sąrašas mRMR atrankos tvarka,
+      - evaluate_final_model testavimo rezultatus.
+    Grąžina (išmokytas modelis, testo rezultatai, atrinktų požymių sąrašas).
+    """
+    if out_dir is None:
+        out_dir = f"exports/pozymiu_atranka/pakartotinis_klasifikavimas/{name}"
     os.makedirs(out_dir, exist_ok=True)
 
-    sel_pipe = build_selection_pipeline(best_estimator)
-    param_grid = {'select__k': list(k_grid)}
-    search = tune_classifier(sel_pipe, param_grid, X_train, y_train, cv, out_dir=out_dir)
+    model = clone(sel_search.estimator).set_params(select__k=k).fit(X_train, y_train)
 
-    selector = search.best_estimator_.named_steps['select']
+    selector = model.named_steps['select']
     idx = selector.order_[:selector.k]
     sel_df = pd.DataFrame({'vieta': np.arange(1, len(idx) + 1),
                            'požymis': X_train.columns[idx],
                            'mRMR_įvertis': np.round(selector.scores_[:selector.k], 4)})
     sel_df.to_csv(f"{out_dir}/atrinkti_pozymiai.csv", index=False)
-    print(f"{CLF_NAMES[name]} atrinkti požymiai (k = {len(idx)}): {', '.join(sel_df['požymis'])}")
+    print(f"\n{CLF_NAMES[name]} atrinkti požymiai (k = {len(idx)}): "
+          f"{', '.join(sel_df['požymis'])}")
 
-    test_res = evaluate_final_model(search, name, X_test, y_test, out_dir=out_dir)
-    return search, test_res, list(sel_df['požymis'])
+    test_res = evaluate_final_model(model, name, X_test, y_test, out_dir=out_dir)
+    return model, test_res, list(sel_df['požymis'])
 
 
 def export_feature_selection_summary(base_searches, base_tests, sel_searches, sel_tests,
-                                     y_test, out_dir='exports/pozymiu_atranka'):
+                                     k_common, y_test, out_dir='exports/pozymiu_atranka'):
     """
     Išsaugo 4 skyriaus bendrąsias lenteles ir grafiką:
-      - k_cv.csv ir k_cv.png: CV macro-F1 (vid. ± SD) priklausomybė nuo k,
-      - visi_vs_atrinkti.csv: 48 požymių (3 skyrius) ir atrinktų k požymių (4 skyrius)
-        CV bei testavimo rodiklių palyginimas.
+      - k_cv.csv ir k_cv.png: CV macro-F1 (vid. ± SD) priklausomybė nuo k; legendoje –
+        kiekvieno klasifikatoriaus geriausias k, vertikali linija – bendras k,
+      - visi_vs_atrinkti.csv: 48 požymių (3 skyrius) ir bendro k atrinktų požymių
+        (4 skyrius, fit_selected_model) CV bei testavimo rodiklių palyginimas.
     """
     os.makedirs(out_dir, exist_ok=True)
     k_rows = []
@@ -682,19 +704,22 @@ def export_feature_selection_summary(base_searches, base_tests, sel_searches, se
         best_sel_m = float(res['mean_test_score'][sel_search.best_index_])
         best_sel_s = float(res['std_test_score'][sel_search.best_index_])
         ax.plot(ks, means, 'o-', color=color, lw=2,
-                label=f"{CLF_NAMES[name]} (parinkta k={best_k}: {best_sel_m:.4f} ± {best_sel_s:.4f})")
+                label=f"{CLF_NAMES[name]} (geriausias k={best_k}: "
+                      f"{best_sel_m:.4f} ± {best_sel_s:.4f})")
         ax.fill_between(ks, means - stds, means + stds, color=color, alpha=0.16)
 
-        # Palyginimo eilutės: visi 48 vs atrinkti k
+        # Palyginimo eilutės: visi 48 vs bendras k
         base_s = base_searches[name]
         base_m = float(base_s.cv_results_['mean_test_score'][base_s.best_index_])
         base_sd = float(base_s.cv_results_['std_test_score'][base_s.best_index_])
+        common_i = int(np.flatnonzero(ks == k_common)[0])
+        common_m, common_s = float(means[common_i]), float(stds[common_i])
         base_pred = base_tests[name]['y_pred']
         sel_pred = sel_tests[name]['y_pred']
 
         for variant, k_used, cv_m, cv_sd, pred in [
             ('Visi požymiai (3 sk.)', 48, base_m, base_sd, base_pred),
-            (f'Atrinkti požymiai (k={best_k})', best_k, best_sel_m, best_sel_s, sel_pred),
+            (f'Atrinkti požymiai (k={k_common})', k_common, common_m, common_s, sel_pred),
         ]:
             comp_rows.append({
                 'klasifikatorius': CLF_NAMES[name],
@@ -706,6 +731,7 @@ def export_feature_selection_summary(base_searches, base_tests, sel_searches, se
                 'testo balansuotas tikslumas': round(balanced_accuracy_score(y_test, pred), 4),
             })
 
+    ax.axvline(k_common, ls='--', lw=1, color=BASELINE_COLOR, label=f'bendras k = {k_common}')
     ax.set(
         xlabel='Atrinktų požymių skaičius k',
         ylabel='CV Macro-F1 vidurkis (± SD)',
@@ -721,9 +747,46 @@ def export_feature_selection_summary(base_searches, base_tests, sel_searches, se
     comp_df = pd.DataFrame(comp_rows)
     k_df.to_csv(f"{out_dir}/k_cv.csv", index=False)
     comp_df.to_csv(f"{out_dir}/visi_vs_atrinkti.csv", index=False)
-    print("\nVisi požymiai (48) vs. atrinkti požymiai:")
+    print(f"\nVisi požymiai (48) vs. atrinkti požymiai (k = {k_common}):")
     print(comp_df.to_string(index=False))
     return k_df, comp_df
+
+
+def export_common_k(sel_searches, out_dir='exports/pozymiu_atranka'):
+    """
+    Bendro požymių skaičiaus k parinkimas visiems klasifikatoriams.
+    Kiekvienam k: kiekvieno klasifikatoriaus CV macro-F1 (vid. ± SD), klasifikatorių
+    vidurkių vidurkis ir SD vidurkis. Bendras k renkamas ta pačia taisykle
+    (select_best_index), taikant ją klasifikatorių vidurkiui ir vidutiniam SD.
+    Išsaugo k_bendras.csv ir grąžina parinktą k.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    means, stds = {}, {}
+    for name, sel_search in sel_searches.items():
+        res = sel_search.cv_results_
+        ks = [int(p['select__k']) for p in res['params']]
+        means[CLF_NAMES[name]] = pd.Series(res['mean_test_score'], index=ks, dtype=float)
+        stds[CLF_NAMES[name]] = pd.Series(res['std_test_score'], index=ks, dtype=float)
+    means = pd.DataFrame(means).sort_index()
+    stds = pd.DataFrame(stds).sort_index()
+
+    avg_mean = means.mean(axis=1)
+    avg_std = stds.mean(axis=1)
+    best_pos = select_best_index({'mean_test_score': avg_mean.values,
+                                  'std_test_score': avg_std.values})
+    best_k = int(means.index[best_pos])
+
+    df = pd.DataFrame({'k': means.index})
+    for clf_name in means.columns:
+        df[f'{clf_name} CV macro-F1 vid. ± SD'] = [
+            f"{m:.4f} ± {s:.4f}" for m, s in zip(means[clf_name], stds[clf_name])]
+    df['vidurkis'] = np.round(avg_mean.values, 4)
+    df['vid. SD'] = np.round(avg_std.values, 4)
+    df['parinktas'] = np.where(df['k'] == best_k, 'taip', '')
+    df.to_csv(f"{out_dir}/k_bendras.csv", index=False)
+    print(f"\nBendras k visiems klasifikatoriams: k = {best_k}")
+    print(df.to_string(index=False))
+    return best_k
 
 
 if __name__ == '__main__':
@@ -740,32 +803,41 @@ if __name__ == '__main__':
     # 3 skyrius
     knn_search = tune_classifier(pipelines['knn'], KNN_PARAM_GRID, X_train, y_train, cv,
                                  out_dir='exports/individualus_tyrimas/knn')
-    knn_test = evaluate_final_model(knn_search, 'knn', X_test, y_test,
+    knn_test = evaluate_final_model(knn_search.best_estimator_, 'knn', X_test, y_test,
                                     out_dir='exports/individualus_tyrimas/knn')
     knn_misclassified(knn_search, X_train, y_train, X_test, y_test, knn_test)
 
     nb_search = tune_classifier(pipelines['naive_bayes'], NB_PARAM_GRID, X_train, y_train, cv,
                                 out_dir='exports/individualus_tyrimas/naive_bayes')
-    nb_test = evaluate_final_model(nb_search, 'naive_bayes', X_test, y_test,
+    nb_test = evaluate_final_model(nb_search.best_estimator_, 'naive_bayes', X_test, y_test,
                                    out_dir='exports/individualus_tyrimas/naive_bayes')
 
     rf_search = tune_classifier(pipelines['forest_ri'], FOREST_PARAM_GRID, X_train, y_train, cv,
                                 out_dir='exports/individualus_tyrimas/forest_ri')
-    rf_test = evaluate_final_model(rf_search, 'forest_ri', X_test, y_test,
+    rf_test = evaluate_final_model(rf_search.best_estimator_, 'forest_ri', X_test, y_test,
                                    out_dir='exports/individualus_tyrimas/forest_ri')
 
     # 4 skyrius
     rank_features(X_train, y_train)
-    knn_sel_search, knn_sel_test, knn_sel_cols = tune_feature_selection(
-        knn_search.best_estimator_, 'knn', X_train, y_train, X_test, y_test, cv)
-    nb_sel_search, nb_sel_test, nb_sel_cols = tune_feature_selection(
-        nb_search.best_estimator_, 'naive_bayes', X_train, y_train, X_test, y_test, cv)
-    rf_sel_search, rf_sel_test, rf_sel_cols = tune_feature_selection(
-        rf_search.best_estimator_, 'forest_ri', X_train, y_train, X_test, y_test, cv)
+    knn_sel_search = tune_feature_selection(knn_search.best_estimator_, 'knn', X_train, y_train, cv)
+    nb_sel_search = tune_feature_selection(nb_search.best_estimator_, 'naive_bayes',
+                                           X_train, y_train, cv)
+    rf_sel_search = tune_feature_selection(rf_search.best_estimator_, 'forest_ri',
+                                           X_train, y_train, cv)
+    sel_searches = {'knn': knn_sel_search, 'naive_bayes': nb_sel_search,
+                    'forest_ri': rf_sel_search}
+    k_common = export_common_k(sel_searches)
+
+    knn_sel_model, knn_sel_test, knn_sel_cols = fit_selected_model(
+        knn_sel_search, 'knn', k_common, X_train, y_train, X_test, y_test)
+    nb_sel_model, nb_sel_test, nb_sel_cols = fit_selected_model(
+        nb_sel_search, 'naive_bayes', k_common, X_train, y_train, X_test, y_test)
+    rf_sel_model, rf_sel_test, rf_sel_cols = fit_selected_model(
+        rf_sel_search, 'forest_ri', k_common, X_train, y_train, X_test, y_test)
     export_feature_selection_summary(
         {'knn': knn_search, 'naive_bayes': nb_search, 'forest_ri': rf_search},
         {'knn': knn_test, 'naive_bayes': nb_test, 'forest_ri': rf_test},
-        {'knn': knn_sel_search, 'naive_bayes': nb_sel_search, 'forest_ri': rf_sel_search},
+        sel_searches,
         {'knn': knn_sel_test, 'naive_bayes': nb_sel_test, 'forest_ri': rf_sel_test},
-        y_test,
+        k_common, y_test,
     )
