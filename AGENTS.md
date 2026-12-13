@@ -97,7 +97,7 @@ to their own folder, passed as an `out_dir` / `out_path` default argument:
 | 1 | `exports/duomenys/` | `A28_cleaned.csv` (cleaned data with `ID`, NaNs not imputed), `duomenu_aprasas.csv` (features, classes, frequencies, balance, outliers, duplicates). Missing-value / input-error counts are only printed, not exported |
 | 2 | `exports/metodika/` | `imciu_indeksai.csv` (ID → train/test set and CV fold), `imciu_proporcijos.csv` (class proportions of every set and fold) |
 | 3 | `exports/individualus_tyrimas/<algoritmas>/` | one subfolder per classifier: `knn/`, `naive_bayes/`, `forest_ri/`. Each holds CV grid results (mean ± SD), default vs. tuned table, test metrics, ROC/PR, confusion matrix |
-| 4 | `exports/pozymiu_atranka/` | `pozymiu_svarba.csv` + bar chart (feature ranking on the whole training set), `k_cv.csv` + one figure (CV macro-F1 mean ± SD vs. `k` for all three classifiers), `visi_vs_atrinkti.csv` (all vs. selected features: CV and test metrics for each classifier). Per-classifier test outputs go to subfolders `knn/`, `naive_bayes/`, `forest_ri/` |
+| 4 | `exports/pozymiu_atranka/` | `pozymiu_svarba.csv` + bar chart (feature ranking on the whole training set), `k_cv.csv` + one figure (CV macro-F1 mean ± SD vs. `k` for all three classifiers), `visi_vs_atrinkti.csv` (all vs. selected features: CV and test metrics for each classifier). Per-classifier subfolders `knn/`, `naive_bayes/`, `forest_ri/` hold the `k` grid results (`cv_deriniai.csv`, `geriausias_derinys.csv`), the kept features (`atrinkti_pozymiai.csv`) and the test outputs |
 | 5 | `exports/palyginimas/` | summary table of all classifiers, per-class metrics, confusion matrices, ROC/PR comparison, misclassified examples |
 
 In sections 3 and 4, each classifier's functions write only to that classifier's subfolder
@@ -225,6 +225,15 @@ Therefore:
 - For the final model, use `GridSearchCV(..., refit=True)` (or refit a clone on all of `X_train`).
   That refits the imputer and scaler on the whole training set. Then call `predict` /
   `predict_proba` on the raw `X_test` once.
+- **Section 4:** `rank_features(X_train, y_train)` exports the mutual-information ranking.
+  `tune_feature_selection(search.best_estimator_, name, X_train, y_train, X_test, y_test, cv)`
+  builds the selection pipeline with `build_selection_pipeline` (copies of section 3's chosen
+  steps, `select` inserted before `clf`), tunes `select__k` over `K_GRID` with `tune_classifier`,
+  saves `atrinkti_pozymiai.csv` and evaluates once on the test set. It returns
+  `(search, test_res, selected_features)`. `export_feature_selection_summary(base_searches,
+  base_tests, sel_searches, sel_tests, y_test)` takes dicts keyed by classifier name
+  (`knn`, `naive_bayes`, `forest_ri`) and writes `k_cv.csv` / `k_cv.png` and
+  `visi_vs_atrinkti.csv`. Add every classifier to these dicts.
 
 ## Required metrics and plots
 

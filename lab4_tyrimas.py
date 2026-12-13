@@ -404,7 +404,8 @@ def evaluate_final_model(search, name, X_test, y_test, out_dir):
         ROC-AUC ir PR-AUC,
       - sumaisymo_matrica.csv ir .png,
       - roc_pr_kreives.png: ROC ir PR kreivės „viena prieš likusias“.
-    Grąžina {'y_pred', 'proba', 'classes'} 4 skyriaus palyginimui.
+    Grąžina {'y_pred', 'proba', 'classes'} 4 skyriaus (visi vs. atrinkti požymiai) ir
+    5 skyriaus (klasifikatorių palyginimas) lentelėms.
     """
     os.makedirs(out_dir, exist_ok=True)
     model = search.best_estimator_
