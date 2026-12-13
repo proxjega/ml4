@@ -726,6 +726,43 @@ def export_feature_selection_summary(base_searches, base_tests, sel_searches, se
     return k_df, comp_df
 
 
+def export_common_k(sel_searches, out_dir='exports/pozymiu_atranka'):
+    """
+    Bendro požymių skaičiaus k parinkimas visiems klasifikatoriams.
+    Kiekvienam k: kiekvieno klasifikatoriaus CV macro-F1 (vid. ± SD), klasifikatorių
+    vidurkių vidurkis ir SD vidurkis. Bendras k renkamas ta pačia taisykle
+    (select_best_index), taikant ją klasifikatorių vidurkiui ir vidutiniam SD.
+    Išsaugo k_bendras.csv ir grąžina parinktą k.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    means, stds = {}, {}
+    for name, sel_search in sel_searches.items():
+        res = sel_search.cv_results_
+        ks = [int(p['select__k']) for p in res['params']]
+        means[CLF_NAMES[name]] = pd.Series(res['mean_test_score'], index=ks, dtype=float)
+        stds[CLF_NAMES[name]] = pd.Series(res['std_test_score'], index=ks, dtype=float)
+    means = pd.DataFrame(means).sort_index()
+    stds = pd.DataFrame(stds).sort_index()
+
+    avg_mean = means.mean(axis=1)
+    avg_std = stds.mean(axis=1)
+    best_pos = select_best_index({'mean_test_score': avg_mean.values,
+                                  'std_test_score': avg_std.values})
+    best_k = int(means.index[best_pos])
+
+    df = pd.DataFrame({'k': means.index})
+    for clf_name in means.columns:
+        df[f'{clf_name} CV macro-F1 vid. ± SD'] = [
+            f"{m:.4f} ± {s:.4f}" for m, s in zip(means[clf_name], stds[clf_name])]
+    df['vidurkis'] = np.round(avg_mean.values, 4)
+    df['vid. SD'] = np.round(avg_std.values, 4)
+    df['parinktas'] = np.where(df['k'] == best_k, 'taip', '')
+    df.to_csv(f"{out_dir}/k_bendras.csv", index=False)
+    print(f"\nBendras k visiems klasifikatoriams: k = {best_k}")
+    print(df.to_string(index=False))
+    return best_k
+
+
 if __name__ == '__main__':
     pd.set_option('display.width', 200)
 
@@ -769,3 +806,5 @@ if __name__ == '__main__':
         {'knn': knn_sel_test, 'naive_bayes': nb_sel_test, 'forest_ri': rf_sel_test},
         y_test,
     )
+    export_common_k({'knn': knn_sel_search, 'naive_bayes': nb_sel_search,
+                     'forest_ri': rf_sel_search})
