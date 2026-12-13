@@ -482,6 +482,85 @@ def rank_features(X_train, y_train, out_dir='exports/pozymiu_atranka'):
     return tab
 
 
+def mrmr_ranking(X, y):
+    """
+    mRMR (minimalaus pertekliškumo – maksimalaus reikšmingumo) godusis požymių rikiavimas:
+      - reikšmingumas: MI su klase, normuota klasės entropija H(Y) (reikšmės 0–1),
+      - pertekliškumas: vidutinė |Spearmano ρ| su jau atrinktais požymiais (0–1),
+      - kiekviename žingsnyje atrenkamas požymis su didžiausiu reikšmingumo ir
+        pertekliškumo skirtumu; pirmasis – didžiausio reikšmingumo požymis.
+    X – užpildyta skaitinė matrica (be NaN).
+    Grąžina (požymių indeksai atrankos tvarka, reikšmingumas pagal pradinį indeksą,
+    pertekliškumas ir mRMR įvertis atrankos žingsnyje).
+    """
+    X = np.asarray(X, dtype=float)
+    _, counts = np.unique(y, return_counts=True)
+    p = counts / counts.sum()
+    relevance = _mi_score_func(X, y) / -(p * np.log(p)).sum()
+    corr = np.nan_to_num(np.abs(pd.DataFrame(X).corr(method='spearman').to_numpy()))
+
+    remaining = list(range(X.shape[1]))
+    red_sum = np.zeros(X.shape[1])
+    order, redundancy, scores = [], [], []
+    while remaining:
+        red = red_sum[remaining] / len(order) if order else np.zeros(len(remaining))
+        score = relevance[remaining] - red
+        i = int(np.argmax(score))
+        j = remaining.pop(i)
+        order.append(j)
+        redundancy.append(red[i])
+        scores.append(score[i])
+        red_sum += corr[j]
+    return np.array(order), relevance, np.array(redundancy), np.array(scores)
+
+
+def rank_features_mrmr(X_train, y_train, out_dir='exports/pozymiu_atranka'):
+    """
+    mRMR požymių rikiavimas tik visoje mokymo imtyje (po užpildymo mediana ir RobustScaler
+    normavimo), palyginimui su MI reitingu (rank_features).
+    Išsaugo:
+      - pozymiu_svarba_mrmr.csv: visi 48 požymiai mRMR atrankos tvarka su mRMR įverčiu,
+        normuota MI, pertekliškumu ir vieta pagal MI,
+      - pozymiu_svarba_mrmr.png: horizontali stulpelinė diagrama (mRMR įvertis ir normuota MI).
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    prep = Pipeline([('impute', SimpleImputer(strategy='median')), ('scale', RobustScaler())])
+    X_tr = prep.fit_transform(X_train)
+    order, relevance, redundancy, scores = mrmr_ranking(X_tr, y_train)
+
+    mi_rank = pd.Series(relevance, index=X_train.columns).rank(ascending=False, method='first')
+    cols = X_train.columns[order]
+    tab = pd.DataFrame({'vieta': np.arange(1, len(order) + 1),
+                        'požymis': cols,
+                        'mRMR_įvertis': np.round(scores, 4),
+                        'MI_norm': np.round(relevance[order], 4),
+                        'pertekliškumas': np.round(redundancy, 4),
+                        'MI_vieta': mi_rank[cols].astype(int).to_numpy()})
+    tab.to_csv(f"{out_dir}/pozymiu_svarba_mrmr.csv", index=False)
+
+    fig, ax = plt.subplots(figsize=(7.5, 10.5))
+    plot_df = tab.iloc[::-1]
+    ax.barh(plot_df['požymis'], plot_df['mRMR_įvertis'], color='#257de0', alpha=0.88,
+            label='mRMR įvertis (MI_norm − pertekliškumas)')
+    ax.scatter(plot_df['MI_norm'], plot_df['požymis'], color=BASELINE_COLOR, s=22, zorder=3,
+               label='MI_norm (reikšmingumas)')
+    ax.axvline(0, color='#1f1f1f', lw=0.8)
+    ax.set(
+        xlabel='Įvertis',
+        ylabel='Požymis (mRMR atrankos tvarka)',
+        title=f'Požymių svarba pagal mRMR (mokymo imtis, n = {len(X_train)})',
+    )
+    _style_axes(ax)
+    ax.legend(loc='lower right', fontsize=8.5, frameon=False)
+    fig.tight_layout()
+    fig.savefig(f"{out_dir}/pozymiu_svarba_mrmr.png", dpi=150)
+    plt.close(fig)
+
+    print("\nTop 15 požymių pagal mRMR (mokymo imtis):")
+    print(tab.head(15).to_string(index=False))
+    return tab
+
+
 def build_selection_pipeline(best_estimator):
     """
     Sukuria naują neišmokytą grandinę iš 3 skyriaus geriausio modelio, įterpiant
@@ -631,6 +710,7 @@ if __name__ == '__main__':
 
     # 4 skyrius
     rank_features(X_train, y_train)
+    rank_features_mrmr(X_train, y_train)
     nb_sel_search, nb_sel_test, nb_sel_cols = tune_feature_selection(
         nb_search.best_estimator_, 'naive_bayes', X_train, y_train, X_test, y_test, cv)
     export_feature_selection_summary(
